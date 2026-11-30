@@ -22,6 +22,7 @@ The project includes third-party assets under their original license terms, **no
 |---|---|---|---|
 | `web/vendor/qrcode.js` | [qrcode-generator by Kazuhiko Arase](https://github.com/kazuhikoarase/qrcode-generator) | MIT | [LICENSE-qrcode-generator.txt](web/vendor/LICENSE-qrcode-generator.txt) and the source header |
 | `web/vendor/jsQR.js` | [jsQR](https://github.com/cozmo/jsQR) | Apache License 2.0 | [LICENSE-jsQR.txt](web/vendor/LICENSE-jsQR.txt) |
+| `web/vendor/mlkem.js` | ML-KEM-768 from [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum) 0.7.1 with [noble-hashes](https://github.com/paulmillr/noble-hashes) 2.4.0, by Paul Miller; bundled by `scripts/vendor-mlkem.sh` (sha256 `090d3de54ba9eb9787d5e73da93a6e6d94be84426a24d800e954d3b112ca538b`) | MIT | [LICENSE-noble.txt](web/vendor/LICENSE-noble.txt) |
 | `web/vendor/words.js` | BIP39 English wordlist sourced from [@scure/bip39](https://github.com/paulmillr/scure-bip39) | MIT | [LICENSE-bip39-wordlist.txt](web/vendor/LICENSE-bip39-wordlist.txt) |
 
 The Go relay binary (`cmd/lullwire-relay`) and the Android APK both embed the web app, including these files and their notice files, so sharing either one redistributes them too. The relay itself uses only the Go standard library (BSD-3-Clause, © The Go Authors), which is compiled into the binary. The Android app uses no third-party libraries; it is built against the Android SDK, whose platform classes are provided by the phone and are not bundled.
