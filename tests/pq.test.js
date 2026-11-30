@@ -131,6 +131,8 @@ async function contact(H, of, who) { const c = view(who.pub); const q = await H.
     ok(back.q.k === q.k && await N.takeCard(view(A.pub), back.b, back.r, back.q), 'the invite decodes and its card verifies, ML-KEM key included');
     const oldView = (() => { const m = link.match(/#i=([A-Za-z0-9_-]+)/); return JSON.parse(Buffer.from(m[1], 'base64url')); })();
     ok(await O.takeCard(view(A.pub), oldView.b, oldView.r, oldView.q), 'a 0.8.2 app reads the same invite (it stops at the &)');
+    const cutOff = N.decodeInvite(link.slice(0, link.indexOf('&k=')));
+    ok(!(await N.takeCard(view(A.pub), cutOff.b, cutOff.r, cutOff.q)), 'an invite with its ML-KEM key cut off is refused as damaged (no quiet downgrade)');
     const tampered = link.slice(0, -10) + 'AAAAAAAAAA';
     ok(!(await N.takeCard(view(A.pub), N.decodeInvite(tampered).b, N.decodeInvite(tampered).r, N.decodeInvite(tampered).q)), 'an invite whose ML-KEM key was changed is refused');
     // The app's own QR encoder and decoder, as on screen: 4 pixels per module, with a quiet zone.
