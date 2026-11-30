@@ -48,7 +48,9 @@ async function ratchet(){
  ok([r1,r2,r3,r4].join()==='c1,d1,c2,d2','simultaneous start converges');
  // 9. padding hides length
  const sizes=[]; for(const t of ['x','x'.repeat(150),'y','z'.repeat(100)]) sizes.push((await encryptFor(A,aB,{txt:t})).length);
- ok(sizes.every(n=>n>=1024+93&&n<1024+128+93),'padded to one size class ('+sizes.join(', ')+')');
+ // (until the contact confirms holding our card, a v5 card rides along, so the class may be 4 KiB)
+ const cls=n=>[1024,4096,16384].find(B=>n>=B+93&&n<B+(B>>3)+93);
+ ok(sizes.every(n=>cls(n)&&cls(n)===cls(sizes[0])),'padded to one size class ('+sizes.join(', ')+')');
  // 10. backup round trip + reset
  const bk=await H.exportBackup(A,[{pub:B.pub,box:B.box,relay:R,name:'Bob',verified:true}],'correct horse battery');
  ok(await rejects(H.importBackup(bk,'wrong passphrase!!')),'wrong passphrase rejected');
@@ -220,11 +222,11 @@ async function protocolV4(){
   const onlyId={...B,spks:[]};
   ok(await rejects(H.openOuter(onlyId,first)),'outer layer sealed to the prekey: the identity key alone cannot open it');
   const fi=await H.openOuter(B,first);
-  ok(fi.v===4 && fi.h.e && fi.h.sp===B.spks[0].pub && fi.q,'opening message is v4, names the prekey, carries a card');
+  ok(fi.v===5 && fi.h.e && fi.h.sp===B.spks[0].pub && fi.h.kc && fi.q && fi.q.k,'opening message is v5 (post-quantum), names the prekey, carries a card');
   const bBook={}; const r1=await recv(B,bBook,first); ok(r1.msg.txt==='v4 hello','v4 opening decrypts');
   const bA=bBook[A.pub]; ok(await H.takeCard(bA,fi.b,fi.r,fi.q) && bA.v4,'card taken from a message');
   const back=await recv(A,{[B.pub]:aB},await encryptFor(B,bA,{t:'msg',txt:'v4 reply'}));
-  ok(back.msg.txt==='v4 reply' && back.inner.v===4,'v4 reply decrypts');
+  ok(back.msg.txt==='v4 reply' && back.inner.v===5,'reply decrypts (v5 session)');
   const next=await H.openOuter(A,await encryptFor(B,bA,{t:'msg',txt:'later'}));
   ok(next.h.e===undefined,'answered sessions stop repeating the opening keys');
   ok(back.inner.qa===A.spks[0].t && aB.qAck===A.spks[0].t,'Bob confirms he holds Alice\'s card');

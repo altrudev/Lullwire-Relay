@@ -15,7 +15,7 @@
 const RELEASE_KEY = 'BK-RRcgg1lVn_kVda1tZ95NGgAf2wtv9fBx3nQzPORygmqC1vKpw-qMGXATqtA-vp19Bbyt_nwRNBk1q5ovB51Q'; // set by: go run ./cmd/lullwire-release keygen
 const LEGACY = 'lullwire-shell';
 const META = 'lullwire-meta';
-const SHELL = ['./', 'index.html', 'style.css', 'config.js', 'app.js', 'call.js', 'worklet.js', 'vendor/words.js', 'vendor/qrcode.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'apple-touch-icon.png'];
+const SHELL = ['./', 'index.html', 'style.css', 'config.js', 'app.js', 'call.js', 'worklet.js', 'vendor/words.js', 'vendor/mlkem.js', 'vendor/qrcode.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'apple-touch-icon.png'];
 const CHECK_EVERY = 30 * 60000;
 
 const enc = new TextEncoder();

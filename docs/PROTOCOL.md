@@ -1,6 +1,6 @@
-# Lullwire Relay protocol (v4)
+# Lullwire Relay protocol (v5)
 
-All cryptography uses the browser's WebCrypto API: ECDH and ECDSA on P-256, HKDF-SHA-256, HMAC-SHA-256, AES-256-GCM and PBKDF2-SHA-256. Encodings are base64url without padding unless noted.
+All cryptography uses the browser's WebCrypto API: ECDH and ECDSA on P-256, HKDF-SHA-256, HMAC-SHA-256, AES-256-GCM and PBKDF2-SHA-256, plus ML-KEM-768 (FIPS 203) from `web/vendor/mlkem.js` (noble-post-quantum 0.7.1, pinned; rebuilt by `scripts/vendor-mlkem.sh`) for the post-quantum half of v5 openings. Encodings are base64url without padding unless noted.
 
 Labels beginning with `hush/` or `hush-` are the historical names from Hush Relay 0.5 (this project's old name). They are part of the wire format that 0.5 apps speak, so they keep their spelling; everything introduced in 0.6 uses `lullwire/`.
 
@@ -18,9 +18,11 @@ Labels beginning with `hush/` or `hush-` are the historical names from Hush Rela
 - Cards travel in invites and inside messages. A message carries the sender's card until the recipient confirms holding it: v4 messages include `qa`, the `t` of the recipient's card that the sender holds, and the recipient stops attaching its card once `qa` matches. A message without `qa` (v2, or a contact's fresh copy after a restore) means "send it again".
 - Cards are not stored in backups or recovery slots (size); contacts send theirs again after a restore.
 
+- **v5 (from 0.9): post-quantum card.** Each prekey also has an ML-KEM-768 key pair, kept as its 64-byte seed (`d ‖ z`, FIPS 203). The card adds `k` = the 1,184-byte encapsulation key (base64url, 1,579 characters) and `kg = ECDSA(identity, "lullwire/v5/card|" + pub + "|" + box + "|" + relay + "|" + s + "|" + t + "|" + k)`. Apps before 0.9 verify `g` and ignore `k` and `kg`. A card whose `k`/`kg` don't verify is refused whole (someone changed it), and once a contact's held card has `k`, a newer card without one is refused (a downgrade). A prekey from before 0.9 has no ML-KEM half; on update the app makes a new prekey (the old one is kept for mail in flight), so the card is newer and contacts take it.
+
 ## Invite
 
-`https://<app>/#i=` followed by `base64url(JSON {p: pub, b: box, r: relayURL, n: name, k: inviteToken, q: card, j?: joinCode})`. It travels in the URL fragment, so it never reaches a server.
+`https://<app>/#i=` followed by `base64url(JSON {p: pub, b: box, r: relayURL, n: name, k: inviteToken, q: card, j?: joinCode})` and, for a v5 card, `&k=` + the card's ML-KEM key. The key rides outside the encoded part so it isn't base64-encoded twice and the link still fits a QR code (about 2,400 characters; the app's encoder and scanner are tested on it); it is moved back into `q.k` on reading. Apps before 0.9 stop at the `&` and see a valid v4 card. It travels in the URL fragment, so it never reaches a server.
 
 - `q` signs `b` and `r`: an invite whose card doesn't verify is refused (someone changed it). An invite without a card (from Hush Relay 0.5) is added only after a warning. For a contact you already have, a newer signed card moves them without a question; an unsigned one asks first.
 - `k` is 12 random bytes. Someone who adds you from your invite sends `{t: "hello", k}`; a matching token makes them a contact instead of a request, for the first 25 people per token (`me.inviteTok` is replaced when you make a new link).
@@ -32,7 +34,7 @@ Labels beginning with `hush/` or `hush-` are the historical names from Hush Rela
 ```
 ephPub (65) | iv (12) | AES-GCM(K_outer, pad(JSON inner), AD = ephPub)
 K_outer = HKDF(ECDH(eph, recipientKey), salt = 0^32, info = "hush/v2/outer")
-inner   = { v: 4, f: senderPub, b: senderBox, r: senderRelay, n: senderName,
+inner   = { v: 5 | 4 | 2, f: senderPub, b: senderBox, r: senderRelay, n: senderName,
             q?: senderCard, qa?: cardTimeOfRecipientHeld, s: sessionId, h: header, c: ratchetCiphertext }
 ```
 
@@ -54,6 +56,17 @@ Bob:   DHs = SPKb, DHr = none, RK = SK; the first message then performs a DH rat
 
 Until Bob answers, Alice's headers also carry `e = EKa` and `sp = SPKb`, so Bob can build the session from any of her opening messages, whichever arrives first. Only the two identity holders can derive `SK`, which authenticates both sides. After Bob deletes `SPKb`, a stolen identity key can't read recorded opening messages.
 
+**Opening (v5, post-quantum, PQXDH-style).** When Alice holds a fresh card with `k`:
+
+```
+(ct, SS) = ML-KEM-768.Encapsulate(k)
+SK = HKDF(DH(IKa, SPKb) ‖ DH(EKa, IKb) ‖ DH(EKa, SPKb) ‖ SS, salt = sessionId, info = "lullwire/v5/pqxdh")
+```
+
+Everything else is as in v4; until Bob answers, Alice's headers carry `e`, `sp` and `kc = ct`. Bob decapsulates with the ML-KEM key of the prekey `sp` names. Someone who records traffic today and later breaks P-256 still lacks `SS`, and every later root key descends from `SK`, so the session stays closed ("harvest now, decrypt later"). Sessions are marked post-quantum on both sides: v5 messages travel only on them, and they only carry v5. When a contact's card gains `k`, the next message opens a fresh v5 session in place of a classical one.
+
+Limits: the outer envelope is still sealed with P-256 alone, so a future quantum attacker could learn who wrote to whom and the inner metadata (name, mailbox, card) of recorded mail, not the messages. v5 protects recorded traffic against a passive attacker; an active attacker who can already break P-256 can impersonate (as with PQXDH). An invite whose `&k=` part is cut off before the contact is first added starts that contact on v4; the card's `k` arrives with the contact's first message, and from then on v5.
+
 **Opening (v2, legacy).** For a contact whose card is unknown or too old: `RK = HKDF(ECDH(IKa, IKb), salt = sessionId, info = "hush/v2/root")`, Alice's `DHr` is Bob's identity key, and Bob uses his identity key as his first `DHs`. Hush Relay 0.5 apps only speak this.
 
 **Chains.** `KDF_RK(rk, dh) = HKDF(dh, salt = rk, info = "hush/v2/rk")` → 64 bytes (new root key and chain key). `KDF_CK: next = HMAC(CK, 0x02), mk = HMAC(CK, 0x01)`.
@@ -61,12 +74,13 @@ Until Bob answers, Alice's headers also carry `e = EKa` and `sp = SPKb`, so Bob 
 **Message encryption.** AES-GCM with `mk`, a random 12-byte IV, and
 
 ```
+AD = senderPub "|" recipientPub ‖ "|v5|" JSON([b, r, n, q ? [q.s, q.t, q.g, q.k ?? null, q.kg ?? null] : null, qa ?? null]) ‖ JSON(header)   (v5)
 AD = senderPub "|" recipientPub ‖ "|" JSON([b, r, n, q ? [q.s, q.t, q.g] : null, qa ?? null]) ‖ JSON(header)     (v4)
 AD = senderPub "|" recipientPub ‖ JSON(header)                                                           (v2)
-header = {dh, pn, n} or, on opening messages, {dh, pn, n, e, sp}
+header = {dh, pn, n} or, on opening messages, {dh, pn, n, e, sp} (v4) or {dh, pn, n, e, sp, kc} (v5)
 ```
 
-In v4 every field of the inner envelope is authenticated by the ratchet, so even someone who could open the outer layer can't change the sender's mailbox, relay, name or card. An app sends `v: 4` to contacts whose card it holds and `v: 2` otherwise (with its own card attached, which 0.5 apps ignore and 0.6 apps verify by its signature).
+In v4 every field of the inner envelope is authenticated by the ratchet, so even someone who could open the outer layer can't change the sender's mailbox, relay, name or card. An app sends `v: 5` on post-quantum sessions, `v: 4` to contacts whose card it holds and `v: 2` otherwise (with its own card attached, which 0.5 apps ignore and 0.6 apps verify by its signature).
 
 **Other rules.**
 - Out-of-order messages: up to 200 skipped keys per step, 500 stored in total.

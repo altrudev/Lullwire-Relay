@@ -56,6 +56,8 @@ echo "== core"
 RELAY="$RURL" node tests/core.test.js
 echo "== compatibility with Hush Relay 0.5"
 node tests/compat.test.js
+echo "== protocol v5 (post-quantum) and compatibility with 0.8.2"
+node tests/pq.test.js
 
 echo "== server hardening"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$RURL?a=put&box=0123456789abcdef0123456789abcdef" --data-binary @web/icon.svg)

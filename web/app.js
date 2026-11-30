@@ -61,6 +61,11 @@ function isRelay(r) {
   return u.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(u.hostname) && localApp;
 }
 const MAX_CLOCK_SKEW = 10 * 60000;
+// ML-KEM-768 (vendor/mlkem.js, noble-post-quantum): the post-quantum half of v5 openings.
+const MLKEM = typeof module !== 'undefined' ? require('./vendor/mlkem.js') : self.LULLWIRE_MLKEM;
+const KEM_PUB = 1184, KEM_CT = 1088, KEM_PUB_B64 = 1579;
+const kemKeys = seed => MLKEM.keygen(b64d(seed)); // {publicKey, secretKey} from the 64-byte seed
+function newKem() { const kem = b64e(rand(64)); return { kem, kpub: b64e(kemKeys(kem).publicKey) }; }
 
 // ---------- primitives ----------
 const importPub = raw => crypto.subtle.importKey('raw', typeof raw === 'string' ? b64d(raw) : raw, ALG, true, []);
@@ -132,7 +137,7 @@ async function safetyNumber(pubA, pubB) {
 async function newPrekey(now) {
   const kp = await crypto.subtle.generateKey(ALG, true, ['deriveBits']);
   const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
-  return { pub: b64e(await crypto.subtle.exportKey('raw', kp.publicKey)), t: now, jwk, priv: await prekeyPriv(jwk) };
+  return { pub: b64e(await crypto.subtle.exportKey('raw', kp.publicKey)), t: now, jwk, priv: await prekeyPriv(jwk), ...newKem() };
 }
 const prekeyPriv = jwk => crypto.subtle.importKey('jwk', { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, d: jwk.d }, ALG, false, ['deriveBits']);
 // Makes a new prekey when the newest is 14 days old and forgets those older than 45 days.
@@ -141,6 +146,9 @@ async function rotatePrekeys(me, now = Date.now()) {
   me.spks = (me.spks || []).filter(k => now - k.t < SPK_KEEP);
   const before = me.spks.length && me.spks[0].pub;
   if (!me.spks.length || now - me.spks[0].t >= SPK_ROTATE || me.spks[0].t > now + DAY) me.spks.unshift(await newPrekey(now));
+  // A prekey from before 0.9 has no post-quantum half: make a new one now (the old one stays
+  // for mail already on its way), so the card is newer and contacts take its ML-KEM key at once.
+  if (me.spks.length && !me.spks[0].kem) me.spks.unshift(await newPrekey(Math.max(now, me.spks[0].t + 1)));
   if (me.spks.length && me.spks[0].pub !== before) { me.card = null; return true; }
   return false;
 }
@@ -148,13 +156,18 @@ async function rotatePrekeys(me, now = Date.now()) {
 // identity key. It travels in invites and in every message, so contacts can open
 // sessions with forward secrecy and follow a mailbox move without trusting the relay.
 const cardMsg = (pub, b, r, s, t) => enc.encode('lullwire/v4/card|' + pub + '|' + b + '|' + r + '|' + s + '|' + t);
+// v5: the same card also carries the prekey's ML-KEM key k, signed separately (kg), so
+// apps before 0.9 still verify g and simply ignore k.
+const cardMsg5 = (pub, b, r, s, t, k) => enc.encode('lullwire/v5/card|' + pub + '|' + b + '|' + r + '|' + s + '|' + t + '|' + k);
 async function makeCard(me) {
   const k = me.spks && me.spks[0];
   if (!k) return null;
-  const tag = me.box + '|' + me.relay + '|' + k.pub;
+  const tag = me.box + '|' + me.relay + '|' + k.pub + '|' + (k.kpub || '');
   if (me.card && me.card.tag === tag) return me.card.q;
   const g = b64e(await crypto.subtle.sign(SIGH, me.sign, cardMsg(me.pub, me.box, me.relay, k.pub, k.t)));
-  me.card = { tag, q: { s: k.pub, t: k.t, g } };
+  const q = { s: k.pub, t: k.t, g };
+  if (k.kpub) { q.k = k.kpub; q.kg = b64e(await crypto.subtle.sign(SIGH, me.sign, cardMsg5(me.pub, me.box, me.relay, k.pub, k.t, k.kpub))); }
+  me.card = { tag, q };
   return me.card.q;
 }
 async function checkCard(pub, b, r, q, now = Date.now()) {
@@ -165,13 +178,45 @@ async function checkCard(pub, b, r, q, now = Date.now()) {
     return await crypto.subtle.verify(SIGH, await importVerify(pub), b64d(q.g), cardMsg(pub, b, r, q.s, q.t));
   } catch { return false; }
 }
+// The v5 half of a card: an ML-KEM-768 key of the right size, signed by the identity key.
+async function checkKem(pub, b, r, q) {
+  if (typeof q.k !== 'string' || q.k.length !== KEM_PUB_B64 || typeof q.kg !== 'string' || q.kg.length > 100) return false;
+  try {
+    if (b64d(q.k).length !== KEM_PUB) return false;
+    return await crypto.subtle.verify(SIGH, await importVerify(pub), b64d(q.kg), cardMsg5(pub, b, r, q.s, q.t, q.k));
+  } catch { return false; }
+}
 // A contact's prekey is used only while it is fresh enough that they still hold it.
 const usablePrekey = (c, now = Date.now()) => c.card && c.v4 && now - c.card.t < SPK_USE ? c.card.s : null;
+const usableKem = (c, now = Date.now()) => usablePrekey(c, now) && c.card.k ? c.card.k : null;
 // Accept a verified card if it is newer than the one we have. Returns true if it was taken.
+// A card with a damaged v5 half is refused whole (someone changed it), and once a contact
+// has offered post-quantum keys, a card without one is refused: that is a downgrade.
 async function takeCard(c, b, r, q) {
   if (!q || (c.card && q.t <= c.card.t) || !(await checkCard(c.pub, b, r, q))) return false;
+  const pq = q.k !== undefined || q.kg !== undefined;
+  if (pq ? !(await checkKem(c.pub, b, r, q)) : c.card && c.card.k) return false;
   c.card = { s: q.s, t: q.t, g: q.g, b, r }; c.v4 = true;
+  if (pq) { c.card.k = q.k; c.card.kg = q.kg; }
   return true;
+}
+
+// ---------- invites ----------
+// base + '#i=' + base64url(JSON) and, for a v5 card, '&k=' + its ML-KEM key. The key rides
+// outside the encoded part, so it isn't base64-encoded twice and the link still fits a QR
+// code; apps before 0.9 stop at the & and ignore it. It is signed (kg, inside the card).
+function encodeInvite(base, o) {
+  const { k, ...q } = o.q || {};
+  const body = o.q ? { ...o, q } : o;
+  return base + '#i=' + b64e(enc.encode(JSON.stringify(body))) + (k ? '&k=' + k : '');
+}
+function decodeInvite(text) {
+  const m = String(text).match(/#i=([A-Za-z0-9_-]+)/);
+  if (!m) return null;
+  const o = JSON.parse(dec.decode(b64d(m[1])));
+  const km = String(text).match(/&k=([A-Za-z0-9_-]+)/);
+  if (o && km && o.q && typeof o.q === 'object') o.q.k = km[1];
+  return o;
 }
 
 // ---------- Double Ratchet ----------
@@ -195,6 +240,26 @@ async function initResponder4(me, peerPub, sid, e, sp) {
   const SK = await hkdfX(concat(await dh(k.priv, peerPub), await dh(me.priv, e), await dh(k.priv, e)), b64d(sid), 'lullwire/v4/x3dh', 32);
   return { sid, DHs: { priv: k.priv, pub: k.pub }, DHr: null, RK: SK, CKs: null, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, ts: Date.now() };
 }
+// v5 (PQXDH-style): the v4 opening plus an ML-KEM-768 encapsulation to the prekey's KEM key:
+//   SK = HKDF(DH(IKa, SPKb) ‖ DH(EKa, IKb) ‖ DH(EKa, SPKb) ‖ SS_kem, salt = sessionId, "lullwire/v5/pqxdh")
+// Someone recording traffic today must break both P-256 and ML-KEM to read it later.
+async function initInitiator5(me, peerPub, spk, kpk) {
+  const sid = b64e(rand(16)), EK = await genKP();
+  const { cipherText, sharedSecret } = MLKEM.encapsulate(b64d(kpk));
+  const SK = await hkdfX(concat(await dh(me.priv, spk), await dh(EK.priv, peerPub), await dh(EK.priv, spk), sharedSecret), b64d(sid), 'lullwire/v5/pqxdh', 32);
+  const DHs = await genKP();
+  const [RK, CKs] = await kdfRK(SK, await dh(DHs.priv, spk));
+  return { sid, DHs, DHr: spk, RK, CKs, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, ts: Date.now(), x: { e: EK.pub, sp: spk, kc: b64e(cipherText) }, pq: true };
+}
+async function initResponder5(me, peerPub, sid, e, sp, kc) {
+  const k = (me.spks || []).find(x => x.pub === sp);
+  if (!k || !k.kem) throw new Error('unknown prekey');
+  const ct = b64d(kc);
+  if (ct.length !== KEM_CT) throw new Error('bad header');
+  const ss = MLKEM.decapsulate(ct, kemKeys(k.kem).secretKey);
+  const SK = await hkdfX(concat(await dh(k.priv, peerPub), await dh(me.priv, e), await dh(k.priv, e), ss), b64d(sid), 'lullwire/v5/pqxdh', 32);
+  return { sid, DHs: { priv: k.priv, pub: k.pub }, DHr: null, RK: SK, CKs: null, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, ts: Date.now(), pq: true };
+}
 // LEGACY(v2): sessions rooted in the two identity keys only, for contacts whose app
 // has no prekey yet (0.5 and earlier) or whose prekey we don't know. Remove in 0.8.
 async function initInitiator(me, peerPub) {
@@ -209,11 +274,12 @@ async function initResponder(me, peerPub, sid) {
 }
 // The header is authenticated in a fixed shape. Opening messages also carry the
 // ephemeral key and the prekey they used, until the peer has answered.
-const hdrBytes = h => enc.encode(JSON.stringify(h.e !== undefined ? { dh: h.dh, pn: h.pn, n: h.n, e: h.e, sp: h.sp } : { dh: h.dh, pn: h.pn, n: h.n }));
+const hdrBytes = h => enc.encode(JSON.stringify(h.kc !== undefined ? { dh: h.dh, pn: h.pn, n: h.n, e: h.e, sp: h.sp, kc: h.kc } :
+  h.e !== undefined ? { dh: h.dh, pn: h.pn, n: h.n, e: h.e, sp: h.sp } : { dh: h.dh, pn: h.pn, n: h.n }));
 async function ratchetEncrypt(st, pt, ad) {
   const [ck, mk] = await kdfCK(st.CKs); st.CKs = ck;
   const h = { dh: st.DHs.pub, pn: st.PN, n: st.Ns }; st.Ns++;
-  if (st.x && !st.got) { h.e = st.x.e; h.sp = st.x.sp; }
+  if (st.x && !st.got) { h.e = st.x.e; h.sp = st.x.sp; if (st.x.kc) h.kc = st.x.kc; }
   return { h, c: await aesEnc(mk, pt, concat(ad, hdrBytes(h))) };
 }
 async function skipKeys(st, until) {
@@ -266,9 +332,10 @@ async function openOuter(me, bytes) {
 // sender's mailbox, relay, name and card, so nothing in the envelope is unbound.
 function innerAd(v, from, to, inner) {
   const ids = enc.encode(from + '|' + to);
-  if (v !== 4) return ids; // LEGACY(v2)
-  const q = inner.q ? [inner.q.s, inner.q.t, inner.q.g] : null;
-  return concat(ids, enc.encode('|' + JSON.stringify([inner.b, inner.r, inner.n, q, inner.qa === undefined ? null : inner.qa])));
+  if (v !== 4 && v !== 5) return ids; // LEGACY(v2)
+  const nul = x => x === undefined ? null : x;
+  const q = !inner.q ? null : v === 5 ? [inner.q.s, inner.q.t, inner.q.g, nul(inner.q.k), nul(inner.q.kg)] : [inner.q.s, inner.q.t, inner.q.g];
+  return concat(ids, enc.encode('|' + (v === 5 ? 'v5|' : '') + JSON.stringify([inner.b, inner.r, inner.n, q, nul(inner.qa)])));
 }
 
 // c = contact object { pub, sessions:{}, active, card?, v4? }. Mutates c; caller persists c.
@@ -276,9 +343,11 @@ function innerAd(v, from, to, inner) {
 async function encryptFor(me, c, msg) {
   const now = Date.now();
   let st = c.active && c.sessions[c.active];
-  if (!st || !st.CKs) {
+  const kpk = usableKem(c, now);
+  // A contact that offers post-quantum keys gets a fresh v5 session in place of a classical one.
+  if (!st || !st.CKs || (kpk && !st.pq)) {
     const spk = usablePrekey(c, now);
-    st = spk ? await initInitiator4(me, c.pub, spk) : await initInitiator(me, c.pub);
+    st = kpk ? await initInitiator5(me, c.pub, spk, kpk) : spk ? await initInitiator4(me, c.pub, spk) : await initInitiator(me, c.pub);
     st.mine = true;
     c.sessions[st.sid] = st; c.active = st.sid;
     c.usedSids = [...(c.usedSids || []), st.sid].slice(-300);
@@ -286,10 +355,10 @@ async function encryptFor(me, c, msg) {
   // Contacts whose app sent us a card speak v4; to others we send v2 with the card
   // attached (they ignore it), so they learn ours when they update. Our card rides
   // along until the contact confirms (qa) that they hold it; we confirm theirs.
-  const v = c.v4 ? 4 : 2;
+  const v = st.pq ? 5 : c.v4 ? 4 : 2;
   const inner = { v, f: me.pub, b: me.box, r: me.relay, n: me.name, s: st.sid };
   const q = await makeCard(me); if (q && c.qAck !== q.t) inner.q = q;
-  if (v === 4 && c.card) inner.qa = c.card.t;
+  if (v >= 4 && c.card) inner.qa = c.card.t;
   const { h, c: ct } = await ratchetEncrypt(st, enc.encode(JSON.stringify(msg)), innerAd(v, me.pub, c.pub, inner));
   inner.h = h; inner.c = b64e(ct);
   st.ts = now;
@@ -298,13 +367,18 @@ async function encryptFor(me, c, msg) {
 async function decryptFrom(me, c, inner) {
   const h = inner.h;
   if (!h || typeof h.dh !== 'string' || !Number.isInteger(h.n) || !Number.isInteger(h.pn) || h.n < 0 || h.pn < 0 ||
-      typeof inner.s !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(inner.s) || typeof inner.c !== 'string' || (inner.v !== 2 && inner.v !== 4) ||
-      (h.e !== undefined && (typeof h.e !== 'string' || typeof h.sp !== 'string'))) throw new Error('bad header');
+      typeof inner.s !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(inner.s) || typeof inner.c !== 'string' || (inner.v !== 2 && inner.v !== 4 && inner.v !== 5) ||
+      (h.e !== undefined && (typeof h.e !== 'string' || typeof h.sp !== 'string')) ||
+      (h.kc !== undefined && (typeof h.kc !== 'string' || h.e === undefined || inner.v !== 5)) ||
+      (inner.v === 5 && h.e !== undefined && h.kc === undefined)) throw new Error('bad header');
   const isNew = !c.sessions[inner.s];
   // A session id is only ever started once: a relay replaying an old opening message is refused.
   if (isNew && (c.usedSids || []).includes(inner.s)) throw new Error('replayed session');
   const st = c.sessions[inner.s] ||
-    (h.e !== undefined ? await initResponder4(me, c.pub, inner.s, h.e, h.sp) : await initResponder(me, c.pub, inner.s));
+    (h.kc !== undefined ? await initResponder5(me, c.pub, inner.s, h.e, h.sp, h.kc) :
+      h.e !== undefined ? await initResponder4(me, c.pub, inner.s, h.e, h.sp) : await initResponder(me, c.pub, inner.s));
+  // v5 travels only on post-quantum sessions, and a post-quantum session only carries v5.
+  if (!!st.pq !== (inner.v === 5)) throw new Error('bad header');
   const [ns, pt] = await ratchetDecrypt(st, h, b64d(inner.c), innerAd(inner.v, c.pub, me.pub, inner));
   const msg = JSON.parse(dec.decode(pt));
   if (typeof msg !== 'object' || msg === null || !Number.isFinite(msg.ts)) throw new Error('bad message');
@@ -325,10 +399,10 @@ async function decryptFrom(me, c, inner) {
     c.active = tie && c.active < inner.s ? c.active : inner.s;
   } else if (!cur) c.active = inner.s;
   c.lastTs = Math.max(c.lastTs || 0, Math.min(msg.ts, Date.now() + MAX_CLOCK_SKEW));
-  if (inner.v === 4) c.v4 = true;
+  if (inner.v >= 4) c.v4 = true;
   // Which of our cards they hold. A contact that doesn't say (an older app, or a fresh
   // copy after a restore) gets our card again with the next message.
-  c.qAck = inner.v === 4 && Number.isSafeInteger(inner.qa) ? inner.qa : undefined;
+  c.qAck = inner.v >= 4 && Number.isSafeInteger(inner.qa) ? inner.qa : undefined;
   const ids = Object.keys(c.sessions).sort((a, b) => c.sessions[b].ts - c.sessions[a].ts);
   for (const id of ids.slice(4)) if (id !== c.active) delete c.sessions[id];
   return msg;
@@ -553,6 +627,7 @@ async function postMail(relay, box, body) {
 }
 
 if (typeof module !== 'undefined') module.exports = {
+  encodeInvite, decodeInvite, checkKem, usableKem, MLKEM,
   newIdentity, keysFromJwk, encryptFor, decryptFrom, sealOuter, openOuter, genKP, safetyNumber, contactId, pad,
   rotatePrekeys, makeCard, checkCard, takeCard, usablePrekey, SPK_ROTATE, SPK_USE, SPK_KEEP,
   BACKUP_CONTACTS, backupData, restoreData, exportBackup, importBackup, openBackup, genWords, normWords, recoveryKeys, sealRecovery, openRecovery,
@@ -743,7 +818,7 @@ if (typeof document !== 'undefined') (() => {
   // ----- the profile record (keys live in the vault, not in this object on disk) -----
   async function saveMe() {
     const { priv, sign, card, jwk, spks, ...rest } = me;
-    rest.spks = (spks || []).map(k => ({ pub: k.pub, t: k.t, jwk: k.jwk }));
+    rest.spks = (spks || []).map(k => ({ pub: k.pub, t: k.t, jwk: k.jwk, kem: k.kem, kpub: k.kpub }));
     return kvSet('me', rest);
   }
   async function loadMe() {
@@ -856,10 +931,10 @@ if (typeof document !== 'undefined') (() => {
     const one = me.owner ? await ownerInvite().catch(() => null) : null;
     if (one) o.j = one.code;
     else if (me.join) o.j = me.join;
-    return linkBase(me.relay) + '#i=' + b64e(enc.encode(JSON.stringify(o)));
+    return encodeInvite(linkBase(me.relay), o);
   }
   function readInvite(text) {
-    const o = parseHashData(text, 'i');
+    const o = decodeInvite(text);
     if (!o || typeof o.p !== 'string') throw new Error('That does not look like an invite link');
     if (!isBox(o.b) || !isRelay(o.r)) throw new Error('This invite is incomplete');
     return o;
@@ -1301,7 +1376,7 @@ if (typeof document !== 'undefined') (() => {
   // ----- receive -----
   async function receive(bytes) {
     const inner = await openOuter(me, bytes);
-    if ((inner.v !== 2 && inner.v !== 4) || typeof inner.f !== 'string' || inner.f === me.pub) throw new Error('unsupported message');
+    if ((inner.v !== 2 && inner.v !== 4 && inner.v !== 5) || typeof inner.f !== 'string' || inner.f === me.pub) throw new Error('unsupported message');
     const id = await contactId(inner.f);
     let callMsg = null, changed = false;
     await lock(id, async () => {
