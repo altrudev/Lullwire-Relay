@@ -44,6 +44,10 @@ function concat(...parts) {
   for (const p of parts) { out.set(p, i); i += p.length; }
   return out;
 }
+// At most n characters, never cutting a surrogate pair in half: a lone surrogate in a name
+// would make other apps compute different authenticated data for the sender's messages.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const cutText = (t, n) => Array.from(String(t).replace(LONE_SURROGATE, '')).slice(0, n).join('');
 const isBox = b => typeof b === 'string' && /^[0-9a-f]{32}$/.test(b);
 // A relay address must be a plain https URL (http only for local testing), short, with no credentials.
 function isRelay(r) {
@@ -182,7 +186,9 @@ async function checkCard(pub, b, r, q, now = Date.now()) {
 async function checkKem(pub, b, r, q) {
   if (typeof q.k !== 'string' || q.k.length !== KEM_PUB_B64 || typeof q.kg !== 'string' || q.kg.length > 100) return false;
   try {
-    if (b64d(q.k).length !== KEM_PUB) return false;
+    const k = b64d(q.k);
+    if (k.length !== KEM_PUB) return false;
+    MLKEM.encapsulate(k); // throws on a malformed key (the FIPS 203 modulus check)
     return await crypto.subtle.verify(SIGH, await importVerify(pub), b64d(q.kg), cardMsg5(pub, b, r, q.s, q.t, q.k));
   } catch { return false; }
 }
@@ -193,8 +199,12 @@ const usableKem = (c, now = Date.now()) => usablePrekey(c, now) && c.card.k ? c.
 // A card with a damaged v5 half is refused whole (someone changed it), and once a contact
 // has offered post-quantum keys, a card without one is refused: that is a downgrade.
 async function takeCard(c, b, r, q) {
-  if (!q || (c.card && q.t <= c.card.t) || !(await checkCard(c.pub, b, r, q))) return false;
+  if (!q) return false;
   const pq = q.k !== undefined || q.kg !== undefined;
+  // The same card again is refused, except when it brings the ML-KEM half we lack: an invite
+  // stripped of k and kg looks like a valid v4 card, and the genuine one has the same t.
+  const upgrade = c.card && pq && !c.card.k && q.t === c.card.t && q.s === c.card.s;
+  if ((c.card && q.t <= c.card.t && !upgrade) || !(await checkCard(c.pub, b, r, q))) return false;
   if (pq ? !(await checkKem(c.pub, b, r, q)) : c.card && c.card.k) return false;
   c.card = { s: q.s, t: q.t, g: q.g, b, r }; c.v4 = true;
   if (pq) { c.card.k = q.k; c.card.kg = q.kg; }
@@ -356,9 +366,11 @@ async function encryptFor(me, c, msg) {
   // attached (they ignore it), so they learn ours when they update. Our card rides
   // along until the contact confirms (qa) that they hold it; we confirm theirs.
   const v = st.pq ? 5 : c.v4 ? 4 : 2;
-  const inner = { v, f: me.pub, b: me.box, r: me.relay, n: me.name, s: st.sid };
+  const inner = { v, f: me.pub, b: me.box, r: me.relay, n: cutText(me.name || '', 40), s: st.sid };
   const q = await makeCard(me); if (q && c.qAck !== q.t) inner.q = q;
-  if (v >= 4 && c.card) inner.qa = c.card.t;
+  // qa says "I hold your card". A contact that has spoken v5 has an ML-KEM key, so until we
+  // hold it we don't confirm, and they keep attaching their card (with k).
+  if (v >= 4 && c.card && !(c.pqSeen && !c.card.k)) inner.qa = c.card.t;
   const { h, c: ct } = await ratchetEncrypt(st, enc.encode(JSON.stringify(msg)), innerAd(v, me.pub, c.pub, inner));
   inner.h = h; inner.c = b64e(ct);
   st.ts = now;
@@ -396,10 +408,12 @@ async function decryptFrom(me, c, inner) {
     // two people who both started a session at the same moment from swapping forever: if our own
     // session has not been answered yet, both sides keep whichever session id sorts first.
     const tie = cur && cur.mine && !cur.got;
-    c.active = tie && c.active < inner.s ? c.active : inner.s;
+    // ...unless the new one is post-quantum and ours isn't: then the new one always wins.
+    c.active = tie && c.active < inner.s && !(ns.pq && !cur.pq) ? c.active : inner.s;
   } else if (!cur) c.active = inner.s;
   c.lastTs = Math.max(c.lastTs || 0, Math.min(msg.ts, Date.now() + MAX_CLOCK_SKEW));
   if (inner.v >= 4) c.v4 = true;
+  if (inner.v === 5) c.pqSeen = true;
   // Which of our cards they hold. A contact that doesn't say (an older app, or a fresh
   // copy after a restore) gets our card again with the next message.
   c.qAck = inner.v >= 4 && Number.isSafeInteger(inner.qa) ? inner.qa : undefined;
@@ -438,7 +452,7 @@ async function restoreData(data) {
   if (typeof rest.secret !== 'string' || !/^[0-9a-f]{64}$/.test(rest.secret) || (await sha(rest.secret)).slice(0, 32) !== rest.box)
     throw new Error('mailbox mismatch');
   if (!isRelay(rest.relay)) throw new Error('bad relay address');
-  rest.name = String(rest.name || '').slice(0, 40);
+  rest.name = cutText(rest.name || '', 40);
   if (rest.bk && !isBackupKey(rest.bk)) rest.bk = null;
   const { kty, crv, x, y, d } = jwk;
   const me = { ...rest, ...keys, jwk: { kty, crv, x, y, d }, spks: [] };
@@ -518,7 +532,7 @@ function readKeyFile(text) {
   try { o = JSON.parse(text); } catch { o = null; }
   const bk = o && { v: 3, l: o.l, t: o.t, k: o.k };
   if (!o || o.lullwire !== 'backup-key' || !isRelay(o.relay) || !isBackupKey(bk)) throw new Error('That file isn\'t a Lullwire backup key.');
-  return { relay: o.relay, name: String(o.name || '').slice(0, 40), bk };
+  return { relay: o.relay, name: cutText(o.name || '', 40), bk };
 }
 async function openRecovery(rec, d) {
   return JSON.parse(dec.decode(await aesDec(b64d(rec.k), b64d(d), recAd(rec)))); // raw bundle; adopt() verifies it
@@ -627,7 +641,7 @@ async function postMail(relay, box, body) {
 }
 
 if (typeof module !== 'undefined') module.exports = {
-  encodeInvite, decodeInvite, checkKem, usableKem, MLKEM,
+  encodeInvite, decodeInvite, checkKem, usableKem, MLKEM, cutText,
   newIdentity, keysFromJwk, encryptFor, decryptFrom, sealOuter, openOuter, genKP, safetyNumber, contactId, pad,
   rotatePrekeys, makeCard, checkCard, takeCard, usablePrekey, SPK_ROTATE, SPK_USE, SPK_KEEP,
   BACKUP_CONTACTS, backupData, restoreData, exportBackup, importBackup, openBackup, genWords, normWords, recoveryKeys, sealRecovery, openRecovery,
@@ -919,7 +933,7 @@ if (typeof document !== 'undefined') (() => {
 
   // ----- contacts & invites -----
   function newContact(id, p, b, r, n) {
-    return { id, pub: p, box: b, relay: r, name: String(n || 'Unknown').slice(0, 40), unread: 0, ts: Date.now(),
+    return { id, pub: p, box: b, relay: r, name: cutText(n || 'Unknown', 40), unread: 0, ts: Date.now(),
       verified: false, blocked: false, sessions: {}, active: null, last: '' };
   }
   // An invite holds only what's needed to reach you, plus your relay's join code
@@ -1955,7 +1969,7 @@ if (typeof document !== 'undefined') (() => {
           let bundle;
           try { bundle = await openOuter(kp, fromStd(it.d)); } catch { continue; }
           if (pairing !== my || !bundle || bundle.t !== 'link') continue;
-          const who = bundle.data && bundle.data.me ? String(bundle.data.me.name || '?').slice(0, 40) : '?';
+          const who = bundle.data && bundle.data.me ? cutText(bundle.data.me.name || '?', 40) : '?';
           const n = bundle.data && Array.isArray(bundle.data.contacts) ? bundle.data.contacts.length : 0;
           if (!confirm('Sign in as "' + who + '" with ' + n + ' contact(s)? Only continue if this is your own profile.')) continue;
           pairing = null;
@@ -2282,7 +2296,7 @@ if (typeof document !== 'undefined') (() => {
       const o = readInvite(text);
       pendingInvite = Object.assign({ raw: text }, o);
       paintAvatar($('#invitedAvatar'), o.n, o.p);
-      $('#invitedName').textContent = String(o.n || 'Someone').slice(0, 40);
+      $('#invitedName').textContent = cutText(o.n || 'Someone', 40);
       $('#invitedBy').hidden = false; $('#pasteInviteWrap').hidden = true;
       if (!$('#relayIn').value.trim() && isRelay(o.r)) $('#relayIn').value = o.r;
       return true;
@@ -2304,7 +2318,7 @@ if (typeof document !== 'undefined') (() => {
   $('#dupMove').onclick = e => { e.preventDefault(); $('#dupAsk').hidden = true; $('#pairBtn').onclick(); };
   $('#dupNew').onclick = () => { $('#dupAsk').hidden = true; $('#createBtn').dataset.sure = '1'; $('#createBtn').onclick(); };
   $('#createBtn').onclick = async () => {
-    const name = $('#nameIn').value.trim(), relay = $('#relayIn').value.trim();
+    const name = cutText($('#nameIn').value.trim(), 40), relay = $('#relayIn').value.trim();
     if (!name) return alert('Enter your name');
     if (!isRelay(relay)) return alert('Relay must be an https:// or .onion address');
     if (!$('#createBtn').dataset.sure) { $('#dupAsk').hidden = false; $('#dupAsk').scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
@@ -2365,7 +2379,7 @@ if (typeof document !== 'undefined') (() => {
     if (/#link=/.test(text)) return alert('To move your profile, open Scan in the app and scan the code shown on the new device.');
     if (!/#i=/.test(text)) return;
     let o; try { o = readInvite(text); } catch (e) { return alert(e.message); }
-    const name = String(o.n || 'Someone').slice(0, 40);
+    const name = cutText(o.n || 'Someone', 40);
     if (o.p === me.pub) return;
     const known = [...contacts.values()].find(c => c.pub === o.p);
     if (known) return openChat(known.id);

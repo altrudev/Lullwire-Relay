@@ -85,6 +85,29 @@ async function contact(H, of, who) { const c = view(who.pub); const q = await H.
     ok((await N.decryptFrom(B, view(D.pub), inner)).txt === 'x', 'the untouched opening still decrypts');
   }
 
+  console.log('Stripped invite (audit finding): the downgrade ends at the first reply');
+  {
+    // An attacker who can edit the invite removes &k= and kg: what's left is a valid v4 card
+    // (0.8.2 compatibility means this can't be told apart). The first messages are classical;
+    // the inviter's first reply must move the new contact to post-quantum for good.
+    let stayedClassical = 0, learnedKey = 0, trials = 20;
+    for (let i = 0; i < trials; i++) {
+      const A = await N.newIdentity('Alice', R), B = await N.newIdentity('Bob', R);
+      const qa = await N.makeCard(A); const { k, kg, ...stripped } = qa;
+      const bA = view(A.pub); await N.takeCard(bA, A.box, A.relay, stripped);
+      const aBook = {}, bBook = { [A.pub]: bA };
+      const first = await recv(N, A, aBook, await N.encryptFor(B, bA, msg('first')));
+      if (first.inner.v !== 4) stayedClassical += 100; // the opening itself is classical: expected
+      await recv(N, B, bBook, await N.encryptFor(A, aBook[B.pub], msg('reply')));
+      const next = await recv(N, A, aBook, await N.encryptFor(B, bA, msg('after reply')));
+      if (next.inner.v !== 5) stayedClassical++;
+      await recv(N, B, bBook, await N.encryptFor(A, aBook[B.pub], msg('card again')));
+      if (bA.card.k === qa.k) learnedKey++;
+    }
+    ok(stayedClassical === 0, 'after the inviter\'s first reply the new contact is on v5 (' + (trials - stayedClassical) + '/' + trials + ' trials)');
+    ok(learnedKey === trials, 'and then takes the inviter\'s genuine card with its ML-KEM key (' + learnedKey + '/' + trials + ')');
+  }
+
   console.log('0.9 and 0.8.2 together (v4, both directions)');
   {
     const neu = await N.newIdentity('New', R), old = await O.newIdentity('Old', R);
