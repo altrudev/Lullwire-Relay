@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.9.1): never fall back
+## 0.9.1 (2026-12-01): never fall back
 - **Never fall back to weaker encryption:** once a contact's app has used post-quantum protection with you, Lullwire never sends them a classical message again. A card up to 42 days old still starts a post-quantum conversation; past that the message isn't sent, and the chat says to ask them to write first (or share your invite again). A classical message from them (for example a copy restored from a backup key) is still read, and the answer moves them back to post-quantum. Matches Lullwire Band
 - Tests: a restored copy writing classical after v5 is read and moved back up; a 30-day card starts v5; 43 and 50 days refuse and change nothing; contacts that never spoke v5 are unchanged
 
