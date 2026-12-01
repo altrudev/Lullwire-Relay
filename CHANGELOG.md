@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (0.9.1): never fall back
+- **Never fall back to weaker encryption:** once a contact's app has used post-quantum protection with you, Lullwire never sends them a classical message again. A card up to 42 days old still starts a post-quantum conversation; past that the message isn't sent, and the chat says to ask them to write first (or share your invite again). A classical message from them (for example a copy restored from a backup key) is still read, and the answer moves them back to post-quantum. Matches Lullwire Band
+- Tests: a restored copy writing classical after v5 is read and moved back up; a 30-day card starts v5; 43 and 50 days refuse and change nothing; contacts that never spoke v5 are unchanged
+
 ## 0.9.0 (2026-11-30): post-quantum conversations
 - **Post-quantum protection (protocol v5):** conversations between 0.9 apps now start with ML-KEM-768 (the NIST post-quantum standard, FIPS 203) alongside P-256, in the way Signal's PQXDH does. Someone who records your encrypted traffic today and breaks P-256 years from now (a "harvest now, decrypt later" attack) still can't read it. Your address card carries a signed ML-KEM key; contacts on 0.8 keep working as before (v4), and a contact who updates moves to v5 with the next message
 - **Invites stay scannable:** the ML-KEM key rides after the encoded part of the invite link (`&k=`), so a link is about 2,400 characters and still fits one QR code; the app's own encoder and scanner are tested on it. Apps before 0.9 read the same invite as a v4 card

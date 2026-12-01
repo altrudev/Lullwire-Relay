@@ -172,5 +172,38 @@ async function contact(H, of, who) { const c = view(who.pub); const q = await H.
     ok(noisy && noisy.data === link, 'and still read with camera-like noise');
   }
 
+  console.log('Never fall back after v5');
+  {
+    const DAY = 864e5;
+    const A = await N.newIdentity('Alice', R), B = await N.newIdentity('Bob', R);
+    const { c: aB } = await contact(N, A, B);
+    const bBook = {};
+    const { c: bA } = await recv(N, B, bBook, await N.encryptFor(A, aB, msg('pq first')));
+    ok(bA.pqSeen, 'Bob records that Alice speaks v5');
+    // Alice restored from her backup: Bob is a bare contact again, with no card.
+    const fresh = Object.assign(view(B.pub), { box: B.box, relay: B.relay });
+    const reset = await N.encryptFor(A, fresh, msg('reset'));
+    ok((await N.openOuter(B, reset)).v !== 5, 'a restored app (no card yet) writes classical');
+    ok((await recv(N, B, bBook, reset)).m.txt === 'reset', 'its message is still read, not refused (refusing would lock it out)');
+    const stale = structuredClone(bA); stale.card.t = Date.now() - 50 * DAY;
+    const before = JSON.stringify(stale);
+    let code = null; try { await N.encryptFor(B, stale, msg('x')); } catch (e) { code = e.code; }
+    ok(code === N.NEEDS_FRESH_CARD && JSON.stringify(stale) === before, 'with a 50-day-old card Bob refuses to send (never classical) and changes nothing');
+    const reply = await N.encryptFor(B, bA, msg('welcome back'));
+    const ri = await N.openOuter(A, reply);
+    ok(ri.v === 5 && ri.q && ri.q.k, 'Bob answers v5, with his card');
+    const aBook = { [B.pub]: fresh };
+    ok((await recv(N, A, aBook, reply)).m.txt === 'welcome back', 'the restored app reads it');
+    ok((await N.openOuter(B, await N.encryptFor(A, fresh, msg('back')))).v === 5, 'and is back on v5');
+    const older = structuredClone(bA); older.sessions = {}; older.active = null; older.card.t = Date.now() - 30 * DAY;
+    const o = await N.encryptFor(B, older, msg('older card'));
+    ok((await N.openOuter(A, o)).v === 5 && (await recv(N, A, { [B.pub]: aB }, o)).m.txt === 'older card', 'a 30-day-old card still starts v5, and it is read');
+    const tooOld = structuredClone(bA); tooOld.sessions = {}; tooOld.active = null; tooOld.card.t = Date.now() - 43 * DAY;
+    code = null; try { await N.encryptFor(B, tooOld, msg('x')); } catch (e) { code = e.code; }
+    ok(code === N.NEEDS_FRESH_CARD && N.PQ_START_LIMIT === 42 * DAY, 'at 43 days (inside the 3-day margin) it refuses');
+    const never = structuredClone(tooOld); never.pqSeen = false;
+    ok((await N.openOuter(A, await N.encryptFor(B, never, msg('x')))).v !== 5, 'a contact that never spoke v5 still gets classical, as before');
+  }
+
   console.log(fails ? fails + ' of ' + n + ' FAILED' : 'all ' + n + ' passed'); process.exit(fails ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

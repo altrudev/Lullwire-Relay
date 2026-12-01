@@ -195,6 +195,10 @@ async function checkKem(pub, b, r, q) {
 // A contact's prekey is used only while it is fresh enough that they still hold it.
 const usablePrekey = (c, now = Date.now()) => c.card && c.v4 && now - c.card.t < SPK_USE ? c.card.s : null;
 const usableKem = (c, now = Date.now()) => usablePrekey(c, now) && c.card.k ? c.card.k : null;
+// Never fall back: the oldest card a contact who has spoken v5 still gets a v5 start on
+// (past its use window, inside their keep window less 3 days for late mail and clocks).
+const PQ_START_LIMIT = SPK_KEEP - 3 * DAY;
+const NEEDS_FRESH_CARD = 'needs-fresh-card';
 // Accept a verified card if it is newer than the one we have. Returns true if it was taken.
 // A card with a damaged v5 half is refused whole (someone changed it), and once a contact
 // has offered post-quantum keys, a card without one is refused: that is a downgrade.
@@ -353,10 +357,15 @@ function innerAd(v, from, to, inner) {
 async function encryptFor(me, c, msg) {
   const now = Date.now();
   let st = c.active && c.sessions[c.active];
-  const kpk = usableKem(c, now);
-  // A contact that offers post-quantum keys gets a fresh v5 session in place of a classical one.
-  if (!st || !st.CKs || (kpk && !st.pq)) {
-    const spk = usablePrekey(c, now);
+  let spk = usablePrekey(c, now), kpk = usableKem(c, now);
+  // Past its use window but still kept by them: a v5 start on an older card beats falling back.
+  if (c.pqSeen && !kpk && c.card && c.card.k && now - c.card.t < PQ_START_LIMIT) { spk = c.card.s; kpk = c.card.k; }
+  // A contact that offers post-quantum keys gets a fresh v5 session in place of a classical one,
+  // and a contact that has spoken v5 never gets a classical one again: we never fall back.
+  // (Their classical message, from a restored or older app, is still read; our answer is v5
+  // and carries our card, so they move back up.)
+  if (!st || !st.CKs || (kpk && !st.pq) || (c.pqSeen && !st.pq)) {
+    if (!kpk && c.pqSeen) { const e = new Error('their card is too old to start a post-quantum conversation'); e.code = NEEDS_FRESH_CARD; throw e; }
     st = kpk ? await initInitiator5(me, c.pub, spk, kpk) : spk ? await initInitiator4(me, c.pub, spk) : await initInitiator(me, c.pub);
     st.mine = true;
     c.sessions[st.sid] = st; c.active = st.sid;
@@ -643,7 +652,7 @@ async function postMail(relay, box, body) {
 if (typeof module !== 'undefined') module.exports = {
   encodeInvite, decodeInvite, checkKem, usableKem, MLKEM, cutText,
   newIdentity, keysFromJwk, encryptFor, decryptFrom, sealOuter, openOuter, genKP, safetyNumber, contactId, pad,
-  rotatePrekeys, makeCard, checkCard, takeCard, usablePrekey, SPK_ROTATE, SPK_USE, SPK_KEEP,
+  rotatePrekeys, makeCard, checkCard, takeCard, usablePrekey, SPK_ROTATE, SPK_USE, SPK_KEEP, PQ_START_LIMIT, NEEDS_FRESH_CARD,
   BACKUP_CONTACTS, backupData, restoreData, exportBackup, importBackup, openBackup, genWords, normWords, recoveryKeys, sealRecovery, openRecovery,
   linkCode, isRelay, b64e, b64d, hex, rand, sha,
   vaultKeys, blindId, pack, unpack, sealRecord, openRecord, wrapWithPass, unwrapWithPass, postMail,
@@ -1111,7 +1120,10 @@ if (typeof document !== 'undefined') (() => {
   async function deliver(c, m) {
     m.state = 'sending'; await putMessage(m); renderMsgs();
     try { m.state = (await post(c, { t: 'msg', id: m.mid, txt: m.txt, ts: m.ts })) ? 'sent' : 'failed'; }
-    catch (e) { console.warn(e); m.state = 'failed'; }
+    catch (e) {
+      console.warn(e); m.state = 'failed';
+      if (e && e.code === NEEDS_FRESH_CARD) await note(c, 'Not sent: it has been a long time since ' + c.name + ' last wrote, and Lullwire won\'t fall back to weaker encryption. Ask them to send you a message (or share your invite link again), then try again.');
+    }
     await putMessage(m); renderMsgs();
   }
   async function send(text) {
@@ -1189,7 +1201,10 @@ if (typeof document !== 'undefined') (() => {
         f.done = i + 1; await putMessage(m); if (current === c.id) renderMsgs();
       }
       m.state = 'sent';
-    } catch (e) { console.warn('file not sent', e); m.state = 'failed'; }
+    } catch (e) {
+      console.warn('file not sent', e); m.state = 'failed';
+      if (e && e.code === NEEDS_FRESH_CARD) await note(c, 'Not sent: it has been a long time since ' + c.name + ' last wrote, and Lullwire won\'t fall back to weaker encryption. Ask them to send you a message (or share your invite link again), then try again.');
+    }
     await putMessage(m); renderMsgs();
   }
   // One received piece. Pieces are kept as they come (in any order); once all are in,
