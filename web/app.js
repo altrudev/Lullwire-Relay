@@ -741,7 +741,7 @@ function checkFilePiece(m) {
 const putOnly = new Set();
 async function postMail(relay, box, body) {
   // A network that swallows packets never answers: give up, more patiently for bigger bodies.
-  const limit = () => ({ signal: AbortSignal.timeout(20000 + body.length / 8) });
+  const limit = () => ({ signal: AbortSignal.timeout(20000 + (body.length >> 3)) });
   const headers = { 'Content-Type': 'text/plain' };
   if (!putOnly.has(relay)) {
     const r = await fetch(relay + '?a=send', { method: 'POST', headers, body: concat(enc.encode(box), body), ...limit() });
