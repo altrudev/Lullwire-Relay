@@ -116,6 +116,11 @@ with sync_playwright() as pw:
     f2 = hand(A); n = open(f2).read().count('LW1M:'); check(f'12 long messages: the first ones are shown, the rest follow ({n} codes)', 20 < n <= 70 and 'more will follow' in A.inner_text('#handNote'))
     A.click('#handDone'); A.wait_for_selector('#vChat:not([hidden])'); f3 = hand(A); scan(B, f2); B.wait_for_selector('#vChat:not([hidden]) .m.in:has-text("довге 0")'); scan(B, f3); B.wait_for_timeout(1500); chat(B, 'Alice'); B.wait_for_timeout(1000)
     got = [i for i in range(12) if any(x.startswith(f'довге {i} ') for x in text_of(B))]; check(f'the next hand-over continues with the others ({len(got)} arrived)', len(got) >= 4 and got == list(range(len(got))))
+    # One-way: B never answers. Opening it again and again still goes through every message, and comes round again.
+    seen_codes = [open(x).read() for x in (f2, f3)]
+    for _ in range(6): A.click('#handDone'); A.wait_for_selector('#vChat:not([hidden])'); seen_codes.append(open(hand(A)).read())
+    open(S + 'all.txt', 'w').write('\n'.join(seen_codes[2:])); scan(B, S + 'all.txt'); B.wait_for_selector('#vChat:not([hidden]) .m.in:has-text("довге 11")', timeout=30000)
+    check('without any confirmation, all 12 can still be handed over', all(any(x.startswith(f'довге {i} ') for x in text_of(B)) for i in range(12)))
     A.click('#handDone'); A.wait_for_selector('#vChat:not([hidden])')
     # A network that swallows everything, then the app is closed while sending.
     A.context.set_offline(False); A.wait_for_timeout(500); A.evaluate("() => { WebSocket.prototype.send = () => {}; const f = window.fetch; window.fetch = (u, o) => String(u).includes('a=send') ? new Promise(() => {}) : f(u, o); }")

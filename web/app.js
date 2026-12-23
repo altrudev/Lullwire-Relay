@@ -493,7 +493,7 @@ class HandReader {
   constructor() { this.bundles = new Map(); this.finished = new Set(); } // finished: the codes of bundles read in full
   // Returns { envelopes, damaged, have, of }: have/of describe an unfinished bundle (of = 0: none).
   add(text) {
-    const out = { envelopes: [], damaged: 0, have: 0, of: 0 };
+    const out = { envelopes: [], damaged: 0, have: 0, of: 0 }, begun = new Set(); let last = '';
     for (const part of String(text).slice(0, 4e6).split(/(?=LW1M:)/).slice(0, 5000)) {
       if (!part.startsWith('LW1M:')) continue;
       const b = HandReader.decode(part.slice(5)); if (!b) { out.damaged++; continue; }
@@ -506,9 +506,9 @@ class HandReader {
       if (g && (g.n !== n || (had && hex(had) !== hex(piece)))) { this.bundles.delete(id); g = null; }
       if (!g) { if (this.bundles.size >= 8) this.bundles.delete(this.bundles.keys().next().value); g = { n, got: new Map(), codes: [] }; this.bundles.set(id, g); }
       if (!had || !g.codes.length) g.codes.push(hex(b));
-      g.got.set(i, piece); out.have = g.got.size; out.of = n;
+      g.got.set(i, piece); last = id; begun.add(id);
       if (g.got.size < n) continue;
-      this.bundles.delete(id); out.have = out.of = 0;
+      this.bundles.delete(id);
       const all = concat(...Array.from({ length: n }, (_, k) => g.got.get(k))), dv = new DataView(all.buffer);
       const found = []; let p = 0;
       while (p < all.length) {
@@ -520,6 +520,9 @@ class HandReader {
       for (const k of g.codes) this.finished.add(k);
       out.envelopes.push(...found);
     }
+    // What is still missing: of the bundle just added to, or else of any other one begun in this call.
+    const g = this.bundles.get(last) || [...this.bundles.entries()].filter(([k]) => begun.has(k)).map(x => x[1]).pop();
+    if (g) { out.have = g.got.size; out.of = g.n; }
     return out;
   }
   // Line breaks and quote marks inside a code (email adds them) are fine, and so is text after it.
@@ -739,18 +742,17 @@ function checkFilePiece(m) {
 // mail. LEGACY: relays before 0.6.1 only know "put", with the mailbox in the URL; they
 // answer "send" with 400 "bad action" (PHP) or "bad s" (Go), and are remembered.
 const putOnly = new Set();
-async function postMail(relay, box, body) {
-  // A network that swallows packets never answers: give up, more patiently for bigger bodies.
-  const limit = () => ({ signal: AbortSignal.timeout(20000 + (body.length >> 3)) });
+// signal (optional): lets the caller give up on a relay that never answers.
+async function postMail(relay, box, body, signal) {
   const headers = { 'Content-Type': 'text/plain' };
   if (!putOnly.has(relay)) {
-    const r = await fetch(relay + '?a=send', { method: 'POST', headers, body: concat(enc.encode(box), body), ...limit() });
+    const r = await fetch(relay + '?a=send', { method: 'POST', headers, body: concat(enc.encode(box), body), signal });
     if (r.status !== 400) return r;
     const e = await r.clone().json().catch(() => ({}));
     if (e.error !== 'bad action' && e.error !== 'bad s') return r;
     putOnly.add(relay);
   }
-  return fetch(relay + '?a=put&box=' + box, { method: 'POST', headers, body, ...limit() });
+  return fetch(relay + '?a=put&box=' + box, { method: 'POST', headers, body, signal });
 }
 
 if (typeof module !== 'undefined') module.exports = {
@@ -1253,7 +1255,7 @@ if (typeof document !== 'undefined') (() => {
   }
   // Messages this run of the app is sending right now. Any other record still marked
   // "sending" was cut off (the app closed), so it counts as not sent.
-  const sendingNow = new Set();
+  const sendingNow = new Set(), SEND_LIMIT = 30000;
   const cutOff = list => { for (const m of list) if (m.dir === 'out' && m.state === 'sending' && !sendingNow.has(m.mid)) m.state = 'failed'; return list; };
   async function deliver(c, m) {
     if (sendingNow.has(m.mid)) return;
@@ -1264,7 +1266,10 @@ if (typeof document !== 'undefined') (() => {
     m.state = 'sending'; await putMessage(m); renderMsgs();
     try {
       const env = await lock(c.id, async () => sealFor(c, await innerFor(c, m)));
-      m.state = (await putMail(c, env)) ? 'sent' : 'failed';
+      // A network that swallows packets never answers. Giving up is safe: if the relay did get
+      // it, sending or handing over the same message again shows nothing twice.
+      const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), SEND_LIMIT);
+      try { m.state = (await putMail(c, env, ctl.signal)) ? 'sent' : 'failed'; } finally { clearTimeout(timer); }
       if (m.state === 'sent') delete m.inner;
     } catch (e) {
       console.warn(e); m.state = 'failed';
@@ -1314,8 +1319,9 @@ if (typeof document !== 'undefined') (() => {
           envs.push(await sealFor(c, c.oweSeal.inner, padHand)); c.oweSeal.shown++;
           await saveContact(c);
         }
-        // Ones not shown before come first when they don't all fit, so nothing is stuck behind the rest.
-        for (const m of [...list.filter(x => !x.hand), ...list.filter(x => x.hand)]) {
+        // When they don't all fit, the ones shown longest ago (or never) come first, so opening
+        // this again goes through all of them, even if no confirmation ever comes back.
+        for (const m of [...list].sort((a, b) => (a.handAt || 0) - (b.handAt || 0) || a.id - b.id)) {
           const e = await sealFor(c, await innerFor(c, m), padHand);
           if (took.length && (took.length >= HAND_BATCH || bytes + e.length > HAND_BYTES)) break;
           bytes += e.length; took.push({ m, e });
@@ -1324,7 +1330,8 @@ if (typeof document !== 'undefined') (() => {
         more = list.length - took.length;
         envs.push(...took.map(x => x.e));
         const out = envs.length ? handCodes(envs) : [];
-        for (const { m } of took) if (!m.hand || m.state !== 'failed') { m.hand = 'shown'; await putMessage(m); }
+        const at = Date.now();
+        for (const { m } of took) { m.hand = 'shown'; m.handAt = at; await putMessage(m); }
         return out;
       });
     } catch (e) {
@@ -1334,7 +1341,7 @@ if (typeof document !== 'undefined') (() => {
     if (!codes.length) return;
     show('vHand', 'Hand over', 'To ' + c.name);
     handOut = { id, codes, i: 0, timer: 0 };
-    $('#handNote').textContent = 'Only ' + c.name + ' can read this, so anyone may carry it.' + (more ? ' ' + more + ' more will follow once these are confirmed.' : '');
+    $('#handNote').textContent = 'Only ' + c.name + ' can read this, so anyone may carry it.' + (more ? ' ' + more + ' more will follow: open this again after they have scanned these.' : '');
     $('#handNav').hidden = codes.length < 2;
     $('#handShare').hidden = !AND && !navigator.share;
     await handShow(0);
@@ -1397,13 +1404,16 @@ if (typeof document !== 'undefined') (() => {
   async function payReceipts(only) {
     for (const id of only ? [only] : [...contacts.keys()]) {
       try {
+        for (let more = true; more;) {
         const x = await lock(id, async () => {
           const c = contacts.get(id); // may have been deleted while we waited
           if (!c || c.request || c.blocked || !(c.owe || []).length || (!only && c.relay !== me.relay)) return null;
           const ids = c.owe.slice(0, OWE_MAX), env = await encryptFor(me, c, { t: 'got', ids, ts: Date.now() });
           await saveContact(c); return { c, ids, env };
         });
-        if (x && await putMail(x.c, x.env)) await edit(id, c => { c.owe = (c.owe || []).filter(i => !x.ids.includes(i)); c.oweSeal = null; });
+        more = !!x && await putMail(x.c, x.env);
+        if (more) await edit(id, c => { c.owe = (c.owe || []).filter(i => !x.ids.includes(i)); c.oweSeal = null; });
+        }
       } catch (e) { console.warn('receipt not sent', e); }
     }
   }
@@ -1851,12 +1861,12 @@ if (typeof document !== 'undefined') (() => {
       setTimeout(() => { if (mail.reqs.delete(r)) res(null); }, 10000);
     });
   }
-  async function putMail(c, blob) {
+  async function putMail(c, blob, signal) {
     if (mail.send && mail.send.readyState === 1 && c.relay === me.relay) {
       const ok = await sendFrame(1, hexBytes(c.box), blob);
       if (ok !== null) return ok; // no answer: send it again over HTTPS (a duplicate is refused by the ratchet)
     }
-    const r = await postMail(c.relay, c.box, blob);
+    const r = await postMail(c.relay, c.box, blob, signal);
     return r.ok;
   }
   // The send connection: no identity, just deliveries (and cover traffic) with answers.

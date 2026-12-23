@@ -81,6 +81,8 @@ function scan(text) { // through a real QR code image and the app's own reader
       for (const order of [[f, ...c], [c[0], f, ...c]]) { const r = new N.HandReader(); let got = []; for (const x of [...order, ...c]) got.push(...r.add(x).envelopes); if (!got.some(x => N.hex(x) === N.hex(e[0]))) all = false; }
     }
     ok(all, 'forged codes with the same id cannot keep the real ones from being read');
+    const w = N.handCodes([bytes(100)])[0], h1 = new N.HandReader().add(w + '\n' + c[0]), h2 = new N.HandReader().add(c[0] + '\n' + w);
+    ok(h1.envelopes.length === 1 && h1.of === 3 && h2.envelopes.length === 1 && h2.of === 3, 'missing codes are reported in either order');
     ok(new N.HandReader().add(forge(0, 3, bytes(20))).damaged === 1, 'a piece of the wrong length is refused');
     ok(new N.HandReader().add(forge(0, 1, [0, 0, 1, 0, 7])).damaged === 1 && !new N.HandReader().add(forge(0, 1, [0, 0, 1, 0, 7])).envelopes.length, 'an envelope longer than its bundle is refused');
     const t = Date.now(); new N.HandReader().add('LW1M:' + 'A '.repeat(2e6)); ok(Date.now() - t < 1000, 'a crafted 4 MB paste does not freeze the app');

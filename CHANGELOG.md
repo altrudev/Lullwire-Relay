@@ -5,7 +5,7 @@
 - **Confirmed and never shown twice:** the receiving app confirms over the relay, or with the next codes handed back. Sending the same message again over the relay is safe
 - **Scanning:** codes with camera grain are read more reliably, for invites too, and the scanner works offline (`jsQR.js` is now kept for offline use)
 - **Internal audit before release**, with a separate reviewer. Fixed: replies were lost after an old code was scanned once the sender had moved to a new device (this could also happen with mail a relay held back); many long messages blocked hand-over; confirmations could be lost; receipts no longer go to a contact's own relay by themselves; forged codes could keep real ones from being read; a crafted paste could freeze the app
-- **Messages stuck on "sending"** (a network that never answers, or the app closed midway) now become "not sent" and can be sent again. Also for files
+- **Messages stuck on "sending"** (a network that never answers, or the app closed midway) now become "not sent" and can be sent again: a text message after 30 seconds, anything else after reopening the app
 - Tests: codes damaged, repeated, out of order and wrapped by email; by hand and by relay in both orders; two browsers offline exchanging messages by picture, file and pasted text, reloading, and coming back online. The invite tampering test handles 0.9 invites again
 
 ## 0.9.1 (2026-12-01): never fall back
