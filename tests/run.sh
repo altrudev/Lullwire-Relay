@@ -58,6 +58,8 @@ echo "== compatibility with Hush Relay 0.5"
 node tests/compat.test.js
 echo "== protocol v5 (post-quantum) and compatibility with 0.8.2"
 node tests/pq.test.js
+echo "== hand-over (QR codes, files, text)"
+node tests/hand.test.js
 
 echo "== server hardening"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$RURL?a=put&box=0123456789abcdef0123456789abcdef" --data-binary @web/icon.svg)
@@ -138,9 +140,16 @@ curl -s -o /dev/null -H "X-Forwarded-For: 198.51.100.45" -X POST "$RURL?a=send" 
 lids=$(curl -s -H "X-Forwarded-For: 198.51.100.45" -X POST "$RURL?a=get" -d "{\"s\":\"$lsec\"}" | python3 -c 'import json,sys; print(json.dumps([x["id"] for x in json.load(sys.stdin)]))')
 [ "$lids" != "[]" ] || { echo "  FAIL could not set up the live-cap mailbox"; exit 1; }
 curl -s -o /dev/null -H "X-Forwarded-For: 198.51.100.45" -X POST "$RURL?a=ack" -d "{\"s\":\"$lsec\",\"ids\":$lids}"
-burst=$( (for i in 1 2 3 4 5 6 7 8; do live 198.51.100.7 "$lsec" 10 & done; wait) )
+# PHP's built-in server sometimes queues a request behind a waiting one, so they don't all
+# overlap: repeat until one is refused. More than 6 answered in the first round is a real failure.
+burst=""; over=0
+for round in 1 2 3 4 5 6; do
+  burst=$( (for i in 1 2 3 4 5 6 7 8; do curl -s -o /dev/null -w '%{http_code}:%{time_total} ' -H "X-Forwarded-For: 198.51.100.7" -X POST "$RURL?a=get&wait=4" -d "{\"s\":\"$lsec\"}" & done; wait) )
+  [ "$(echo "$burst" | tr ' ' '\n' | awk -F: '$1==200 && $2<5' | wc -l)" -le 6 ] || over=1
+  echo "$burst" | grep -q 429 && break
+done
 sleep 0.3; otherip=$(live 203.0.113.9)
-echo "$burst" | grep -q 429 && [ "$otherip" = "200 " ] && echo "  ok   live connections capped per client behind a proxy ($burst| other client: $otherip)" || { echo "  FAIL per-client live cap ($burst| other: $otherip)"; exit 1; }
+echo "$burst" | grep -q 429 && [ "$over" = 0 ] && [ "$otherip" = "200 " ] && echo "  ok   live connections capped per client behind a proxy (refused in round $round | other client: $otherip)" || { echo "  FAIL per-client live cap ($burst| other: $otherip)"; exit 1; }
 if [ "$IMPL" = go ]; then
   # A data folder inside a served folder must be refused at startup.
   if "$TMP/lullwire-relay" -addr "localhost:$((PORT+1))" -web web -data web/data >"$TMP/refuse.log" 2>&1; then echo "  FAIL started with data inside web/"; exit 1; fi
@@ -227,6 +236,8 @@ if [ "$E2E" = 1 ]; then
     BASE="http://localhost:$((PORT+6))/index.html" python3 tests/app.py
     echo "== installing the app (browsers)"
     BASE="http://localhost:$((PORT+6))/index.html" python3 tests/install.py
+    echo "== hand-over without a connection (browsers)"
+    BASE="http://localhost:$((PORT+6))/index.html" python3 tests/hand.py
     kill $NPID 2>/dev/null || true
   fi
   if [ "$IMPL" = phpfile ]; then

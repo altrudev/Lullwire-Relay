@@ -115,21 +115,21 @@ footer{{flex:none;margin-top:18px;background:#fff;border-top:1px solid var(--lin
    {step(1,'link','Open your invite','Tap the link or scan the QR code a friend sent you.')}
    {step(2,'user','Pick a name','No phone number, no email. Your key is made on your device.')}
    {step(3,'shield','Check the safety code','Compare it once, in person or on a call, then tap <strong>They match</strong>.')}
-   {step(4,'video','Chat and call','Messages, voice and video calls, encrypted end to end.')}
+   {step(4,'video','Chat and call','Encrypted messages, voice and video. No signal? Hand messages over as QR codes.')}
    {step(5,'words','Turn on recovery words','Write down 8 words. They bring your profile back on any device.')}
-   <div class="tip"><strong>Tip:</strong> on Android, share an invite link to the Lullwire Relay app, or paste it on the welcome screen. Got a new phone? Choose <strong>From my other device</strong> and scan.</div>
+   <div class="tip"><strong>Tip:</strong> on Android, share an invite link to the Lullwire Relay app, or paste it on the welcome screen. Got a new phone? Tap <strong>Move from my other device</strong> there and scan.</div>
   </div>
   <div class="col"><h2>Host it</h2><div class="who">One person per group</div>
    {step(1,'server','Get the relay','One small program from Releases: Linux, Raspberry Pi, Windows, macOS, or a spare phone.')}
    {step(2,'eye','Run the setup','<code>lullwire-relay init</code> asks a few questions and makes it private: a hidden path and a join code.')}
    {step(3,'lock','Give it HTTPS','It prints the Caddy, Cloudflare Tunnel or Tor setup for you. Tor is optional.')}
-   {step(4,'send','Invite people','Open your private address, create a profile, tap <strong>Invite someone</strong>.')}
+   {step(4,'send','Invite people','Open your private address, create a profile, tap <strong>Invite</strong>.')}
    {step(5,'shield','Keep it healthy','Keep the device updated and back up its data folder.')}
    <div class="term"><i>$</i> ./lullwire-relay init<br><i>  How will people reach this relay? 1</i><br><i>  Make it private (recommended)? [Y/n]</i><br><i>$</i> ./lullwire-relay</div>
   </div>
  </div>
 </main>
-<footer><div><div class="repo">github.com/altrudev/Lullwire-Relay</div><div class="sm">Guides: docs/SELF-HOSTING.md · AGPL-3.0 · © 2026 Valentyn Rukhaylo (ALTRU.dev)</div></div>
+<footer><div><div class="repo">github.com/altrudev/Lullwire-Relay</div><div class="sm">Guides: docs/GUIDE.md, docs/SELF-HOSTING.md · AGPL-3.0 · © 2026 ALTRU.dev</div></div>
 <div class="warn">Experimental, not yet audited by outside cryptographers. If your safety depends on it, use Signal.</div></footer>"""
 
 JOBS = [('logo-horizontal.png', LOCKUP, 1200, 320, True), ('social-preview.png', SOCIAL, 1280, 640, False),

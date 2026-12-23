@@ -4,7 +4,11 @@
 
 **A small, end-to-end encrypted messenger with file sharing and voice and video calls, running on a relay you own. No accounts, no phone numbers, no app store, and no company in the middle.**
 
-[**Download**](https://github.com/altrudev/Lullwire-Relay/releases/latest) · [Get started](#get-started) · [Host a relay](docs/SELF-HOSTING.md) · [Security](SECURITY.md) · [Protocol](docs/PROTOCOL.md)
+[**Download**](https://github.com/altrudev/Lullwire-Relay/releases/latest) · [Get started](#get-started) · [User guide](docs/GUIDE.md) · [Host a relay](docs/SELF-HOSTING.md) · [Security](SECURITY.md) · [Protocol](docs/PROTOCOL.md)
+
+| Invite | Chat | No signal? Hand it over |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/02-invite.png" alt="Invite screen with a QR code" width="240"> | <img src="docs/screenshots/04-chat.png" alt="A chat with a verified contact" width="240"> | <img src="docs/screenshots/07-hand-over.png" alt="An unsent message shown as a QR code" width="240"> |
 
 ## How it works
 
@@ -48,6 +52,7 @@ For people at risk, the guide explains a [hidden setup](docs/SELF-HOSTING.md#hid
 - **A sealed sender:** the relay can't tell who sent a message. Messages are padded to size classes with a random tail, so the relay learns only a coarse length.
 - **Signed addresses:** invites and messages carry a card signed by your identity key, so nobody can swap your mailbox in an intercepted invite, and contacts follow you safely if your address changes.
 - **Encrypted on the device:** messages, contacts and keys are stored encrypted. On Android the key sits in the phone's secure Keystore; anywhere, an optional **app lock** passphrase protects them.
+- **Works without a connection (from 0.10.0):** when a message can't be sent, hand it over as QR codes, a file or text that anyone can carry. Only your contact can open it, it lands in the normal chat, and it's never shown twice. [How to](docs/GUIDE.md#no-connection-hand-the-message-over)
 - **Files:** send photos, documents and anything else up to 16 MB, end-to-end encrypted like messages. Photos get a preview; the recipient's app checks every file against its SHA-256 before showing it.
 - **Voice and video calls:** encrypted end to end with a fresh key per call, carried over your relay's HTTPS connection. No peer-to-peer link, so neither side sees the other's IP address.
 - **Private relay:** a hidden path with a plain front page, and invite-only mode so strangers can't use your server. Invite links carry what's needed to join, so friends just tap and start.
@@ -74,19 +79,22 @@ go build -o lullwire-relay ./cmd/lullwire-relay && ./lullwire-relay     # Go 1.2
 # or, with PHP 7.4+:  ./scripts/serve.sh
 ```
 
-Open http://localhost:8080 in two different browsers (or one normal and one private window). Create a profile in one, tap **Invite someone** and open that link in the other. This only works on your own computer; to chat with other people, [host a relay](docs/SELF-HOSTING.md).
+Open http://localhost:8080 in two different browsers (or one normal and one private window). Create a profile in one, tap **Invite** and open that link in the other. This only works on your own computer; to chat with other people, [host a relay](docs/SELF-HOSTING.md).
 
 ## Using it
 
+The [user guide](docs/GUIDE.md) shows every step with pictures. In short:
+
 1. **Create a profile.** Pick a display name. Opened from an invite link, everything else is filled in.
-2. **Invite someone.** Tap **Invite someone** and share the link (any messenger, email or SMS) or let them scan the QR. They open it, pick a name, and you're connected.
+2. **Invite someone.** Tap **Invite** and share the link (any messenger, email or SMS) or let them scan the QR. They open it, pick a name, and you're connected.
 3. **Verify once.** Tap the yellow bar in the chat and compare the safety code in person or on a call, then tap **They match**.
 4. **Send a file.** Tap the paperclip next to the message box and pick a file (up to 16 MB). The other side sees it arrive, with a preview for photos, and **Save** keeps a copy.
 5. **Call.** The phone and camera buttons in the chat header start an encrypted voice or video call (when your relay supports calls).
-6. **Turn on recovery words** in **Settings** and write the 8 words down. They're the only thing you need to get your profile back.
-7. **New phone?** On it, choose **From my other device**. On the old one, tap **Scan**, check the 12-digit code matches and approve. The profile moves over, and the old device signs out.
+6. **No connection?** Tap the green bar in the chat to hand the message over as a QR code, file or text. The other person uses **Scan** or **Paste**.
+7. **Turn on recovery words** in **Settings** and write the 8 words down. They're the only thing you need to get your profile back.
+8. **New phone?** On it, tap **Other ways**, then **Move from my other device**. On the old one, tap **Scan**, check the 12-digit code matches and approve. The profile moves over, and the old device signs out.
 
-On Android you can also install the [app](docs/SELF-HOSTING.md#android-app); paste an invite link on its welcome screen, or share the link to it.
+On Android you can also install the [app](docs/SELF-HOSTING.md#the-android-app); paste an invite link on its welcome screen, or share the link to it.
 
 Links opened from outside the app (a web page, another app, a shared text) always ask before adding a contact, and can never start a profile move: move codes are only accepted from **Scan**.
 
@@ -117,15 +125,18 @@ assets/brand/   logo, icons, banner, social preview, install guide (and render.p
 tests/
   run.sh        full test suite against a throwaway relay
   android/      two-person device test on an emulator (app + browser, video call)
+  hand.test.js, hand.py  hand-over: codes damaged, repeated and mixed; two browsers offline
   core.test.js  crypto, ratchet, protocol v4, vault, relay API, recovery, linking
   compat.test.js  Lullwire 0.6 <-> Hush Relay 0.5 (frozen copy in fixtures/)
   e2e.py        multi-browser test (Playwright); sw.py: signed releases in the browser
 docs/
+  GUIDE.md      the user guide; screenshots/ holds its pictures (shoot.sh retakes them)
   SELF-HOSTING.md  PROTOCOL.md  RELEASING.md
 ```
 
 ## Documentation
 
+- [User guide, with pictures](docs/GUIDE.md)
 - [Project overview, scope and status](ABOUT.md)
 - [Protocol and threat assumptions](docs/PROTOCOL.md)
 - [Self-hosting and deployment](docs/SELF-HOSTING.md)
@@ -149,6 +160,7 @@ SERIAL=emulator-5554 ./tests/android/run.sh   # Android app on an emulator (need
 - **One-to-one only:** no group chats yet.
 - **Files up to 16 MB.** Relays keep up to 48 MiB waiting per person (relays older than 0.7: 8 MiB).
 - **Calls need the Go relay, are one-to-one** and go through the caller's relay, which sees that a call happened, how long it lasted and roughly how much data it used, but not what was said or shown.
+- **Hand-over is for text messages between existing contacts,** and both need 0.10.0 or newer.
 - **One active device per account.** Linking moves an account; it doesn't add a second device.
 - **Message history stays on the device that received it.**
 - **The relay operator sees metadata:** IP addresses, timing, size bucket and which mailbox gets mail. They can't see content or senders.

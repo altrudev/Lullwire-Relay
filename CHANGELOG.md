@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0 (not released yet): hand-over
+- **Messages without a connection:** when a message can't be sent, **Hand over** in the chat shows it as QR codes, or saves it as a file or text that anyone can carry. The other person reads it with **Scan** (or **Paste**), and it lands in the normal chat. It uses the same envelopes and encryption as the relay, so it works with your existing contacts, as long as both have this version. Text messages only for now, not files
+- **Confirmed and never shown twice:** the receiving app confirms over the relay, or with the next codes handed back. Sending the same message again over the relay is safe
+- **Scanning:** codes with camera grain are read more reliably, for invites too, and the scanner works offline (`jsQR.js` is now kept for offline use)
+- **Internal audit before release**, with a separate reviewer. Fixed: replies were lost after an old code was scanned once the sender had moved to a new device (this could also happen with mail a relay held back); many long messages blocked hand-over; confirmations could be lost; receipts no longer go to a contact's own relay by themselves; forged codes could keep real ones from being read; a crafted paste could freeze the app
+- **Messages stuck on "sending"** (a network that never answers, or the app closed midway) now become "not sent" and can be sent again: a text message after 30 seconds, anything else after reopening the app
+- **Invite codes are easier to scan:** they're drawn larger, with a proper white border and whole screen pixels per square, and a picture of a code is tried at several sizes
+- **A message and its key step are saved together,** so closing the app at the wrong moment, or a full disk, can't show a message twice or lose it
+- **Contact page always reachable:** tap the name at the top of a chat for the safety code, **Block** and **Delete**. Before, there was no way back to it once a contact was verified
+- Scanning something from a person you blocked now says so. The "Restore from backup key" label is centred
+- **New [user guide](docs/GUIDE.md)** with screenshots of the real app (`docs/screenshots/shoot.sh` retakes them)
+- Tests: codes damaged, repeated, out of order and wrapped by email; by hand and by relay in both orders; two browsers offline exchanging messages by picture, file and pasted text, reloading, and coming back online. The invite tampering test handles 0.9 invites again
+
 ## 0.9.1 (2026-12-01): never fall back
 - **Never fall back to weaker encryption:** once a contact's app has used post-quantum protection with you, Lullwire never sends them a classical message again. A card up to 42 days old still starts a post-quantum conversation; past that the message isn't sent, and the chat says to ask them to write first (or share your invite again). A classical message from them (for example a copy restored from a backup key) is still read, and the answer moves them back to post-quantum. Matches Lullwire Band
 - Tests: a restored copy writing classical after v5 is read and moved back up; a 30-day card starts v5; 43 and 50 days refuse and change nothing; contacts that never spoke v5 are unchanged

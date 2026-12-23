@@ -105,7 +105,7 @@
     </div>
     <div class="fab narrow"><div class="row">
       <button id="inviteBtn" class="btn primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M20 8v6M23 11h-6"/></svg>Invite</button>
-      <button id="addLinkBtn" class="btn">Paste invite</button>
+      <button id="addLinkBtn" class="btn">Paste</button>
     </div></div>
   </section>
 
@@ -126,10 +126,10 @@
 
   <!-- Paste an invite -->
   <section id="vAdd" class="view" hidden><div class="narrow pad">
-    <h2>Add a contact</h2>
-    <p class="muted">Paste the invite link someone sent you, or scan their code.</p>
-    <textarea id="addIn" rows="4" placeholder="https://…#i=…" class="link-input"></textarea>
-    <div class="row mt12"><button id="addBtn" class="btn primary">Add contact</button><button id="addScanBtn" class="btn">Scan a code</button></div>
+    <h2>Paste an invite or a message</h2>
+    <p class="muted">Paste an invite link, or the text of a message handed to you. You can also scan a code.</p>
+    <textarea id="addIn" rows="4" placeholder="https://…#i=… or LW1M:…" class="link-input" aria-label="Invite link or message code"></textarea>
+    <div class="row mt12"><button id="addBtn" class="btn primary">Continue</button><button id="addScanBtn" class="btn">Scan a code</button></div>
   </div></section>
 
   <!-- Scanner -->
@@ -137,7 +137,7 @@
     <video id="scanVideo" playsinline muted></video>
     <p id="scanNote" class="muted mt12"></p>
     <div class="row">
-      <label class="btn primary file-btn"><input id="scanFile" type="file" accept="image/*" hidden>Choose a picture…</label>
+      <label class="btn primary file-btn"><input id="scanFile" type="file" accept="image/*,text/plain,.txt" hidden>Choose a picture or file…</label>
       <button id="scanCancel" class="btn">Cancel</button>
     </div>
   </div></section>
@@ -146,6 +146,7 @@
   <section id="vChat" class="view" hidden>
     <button id="trustBar" class="trust"></button>
     <ol id="msgs"></ol>
+    <button type="button" id="handBar" class="trust ok hand" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 18v2"/></svg><span id="handBarText"></span></button>
     <form id="composer">
       <button type="button" id="attachBtn" class="attach" aria-label="Send a file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
       <input type="file" id="fileIn" hidden>
@@ -153,6 +154,17 @@
       <button class="send" aria-label="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg></button>
     </form>
   </section>
+
+  <!-- Messages carried by hand -->
+  <section id="vHand" class="view" hidden><div class="narrow pad sheet">
+    <p>Let them scan this with <b>Scan</b> in their Lullwire, or pass it on as a file or text.</p>
+    <img id="handQR" class="qr" alt="">
+    <p id="handPos" class="small muted" role="status"></p>
+    <div id="handNav" class="row center-row"><button type="button" id="handPrev" class="btn">Previous</button><button type="button" id="handNext" class="btn">Next</button></div>
+    <div class="row center-row"><button type="button" id="handSave" class="btn">Save file</button><button type="button" id="handCopy" class="btn">Copy text</button><button type="button" id="handShare" class="btn">Share</button></div>
+    <p id="handNote" class="small muted mt10"></p>
+    <button type="button" id="handDone" class="btn primary block">Done</button>
+  </div></section>
 
   <!-- Contact details & safety code -->
   <section id="vSafety" class="view" hidden><div class="narrow pad sheet">
@@ -224,7 +236,7 @@
       </div>
       <h3>Invites</h3>
       <div class="card">
-        <p class="small muted">Each <b>Invite someone</b> link you share lets one new person join this relay, once, within 7 days. Links your members share add them as contacts, but don't let anyone join.</p>
+        <p class="small muted">Each <b>Invite</b> link you share lets one new person join this relay, once, within 7 days. Links your members share add them as contacts, but don't let anyone join.</p>
         <label class="toggle mt10" id="ownerSharedWrap"><span><strong>Shared join code</strong><span class="small muted block" id="ownerSharedHint"></span></span><input type="checkbox" id="ownerSharedIn"></label>
         <ul id="ownerInvites" class="olist mt10"></ul>
       </div>
@@ -299,7 +311,7 @@
 
     <h3>Devices</h3>
     <div class="card">
-      <p class="muted">Got a new phone? On it, choose <b>From my other device</b>, then tap <b>Scan</b> here.</p>
+      <p class="muted">Got a new phone? On it, tap <b>Other ways</b>, <b>Move from my other device</b>, then tap <b>Scan</b> here.</p>
       <button id="settingsScanBtn" class="btn">Scan a move code</button>
     </div>
 
@@ -340,7 +352,7 @@
     <h3>Danger zone</h3>
     <div class="card"><button id="wipeBtn" class="btn danger">Erase everything on this device</button></div>
 
-    <p class="small muted foot">Lullwire Relay <span id="appVer">0.9.1</span> · © 2026 Valentyn Rukhaylo (<a href="https://altru.dev" target="_blank" rel="noopener noreferrer">ALTRU.dev</a>).<br>Free software under the GNU AGPL v3.0 or later, with no warranty. Experimental: not independently audited.
+    <p class="small muted foot">Lullwire Relay <span id="appVer">0.10.0</span> · © 2026 Valentyn Rukhaylo (<a href="https://altru.dev" target="_blank" rel="noopener noreferrer">ALTRU.dev</a>).<br>Free software under the GNU AGPL v3.0 or later, with no warranty. Experimental: not independently audited.
       <a href="https://github.com/altrudev/Lullwire-Relay" target="_blank" rel="noopener noreferrer">Source code</a> ·
       <a href="https://github.com/altrudev/Lullwire-Relay/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a> ·
       <a href="https://github.com/altrudev/Lullwire-Relay/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a></p>
