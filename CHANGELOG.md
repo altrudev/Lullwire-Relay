@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 (not released yet): hand-over
+## 0.10.0 (2026-12-23): hand-over
 - **Messages without a connection:** when a message can't be sent, **Hand over** in the chat shows it as QR codes, or saves it as a file or text that anyone can carry. The other person reads it with **Scan** (or **Paste**), and it lands in the normal chat. It uses the same envelopes and encryption as the relay, so it works with your existing contacts, as long as both have this version. Text messages only for now, not files
 - **Confirmed and never shown twice:** the receiving app confirms over the relay, or with the next codes handed back. Sending the same message again over the relay is safe
 - **Scanning:** codes with camera grain are read more reliably, for invites too, and the scanner works offline (`jsQR.js` is now kept for offline use)
