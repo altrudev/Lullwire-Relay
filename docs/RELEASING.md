@@ -22,7 +22,7 @@ Until a key is pinned, builds are "unsigned" and the service worker keeps the ol
 ## Each release
 
 1. Set the version in `cmd/lullwire-relay/main.go` (`var version`), `android/AndroidManifest.xml` (`versionCode` + 1 and `versionName`), the footer in `web/index.html` (`appVer`) and `CHANGELOG.md`.
-2. Run the tests: `./tests/run.sh --go --e2e`, `./tests/run.sh --e2e` (PHP) and, with an emulator or phone, `SERIAL=… ./tests/android/run.sh`.
+2. If a screen changed, retake the guide's pictures: `./docs/screenshots/shoot.sh`. Run the tests: `./tests/run.sh --go --e2e`, `./tests/run.sh --e2e` (PHP) and, with an emulator or phone, `SERIAL=… ./tests/android/run.sh`.
 3. Build the APK: `./android/build.sh`, then copy `android/out/lullwire-relay-<version>.apk` into `dist/`.
 4. Build the relays: `./scripts/build-release.sh`. It signs the web app first (`web/release.json`, checked with `lullwire-release verify`), so every binary embeds a signed copy, then writes `dist/SHA256SUMS`.
 5. Commit `web/release.json` with the release, tag it, and upload `dist/` to the GitHub release with the APK certificate fingerprint and the web release key fingerprint.
