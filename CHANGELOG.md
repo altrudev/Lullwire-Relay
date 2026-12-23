@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased: hand-over
+- **Messages without a connection:** when a message can't be sent, **Hand over** in the chat shows it as QR codes, or saves it as a file or text that anyone can carry. The other person reads it with **Scan** (or **Paste**), and it lands in the normal chat. It uses the same envelopes and encryption as the relay, so it works with your existing contacts; both need this version. Text messages only for now, not files
+- **Confirmed and never shown twice:** the receiving app confirms over the relay, or with the next codes handed back. Sending the same message again over the relay is safe
+- **Scanning:** codes with camera grain are read more reliably, for invites too, and the scanner works offline (`jsQR.js` is now kept for offline use)
+- Not independently reviewed yet
+- Tests: codes damaged, repeated, out of order and wrapped by email; by hand and by relay in both orders; two browsers offline exchanging messages by picture, file and pasted text, reloading, and coming back online. The invite tampering test handles 0.9 invites again
+
 ## 0.9.1 (2026-12-01): never fall back
 - **Never fall back to weaker encryption:** once a contact's app has used post-quantum protection with you, Lullwire never sends them a classical message again. A card up to 42 days old still starts a post-quantum conversation; past that the message isn't sent, and the chat says to ask them to write first (or share your invite again). A classical message from them (for example a copy restored from a backup key) is still read, and the answer moves them back to post-quantum. Matches Lullwire Band
 - Tests: a restored copy writing classical after v5 is read and moved back up; a 30-day card starts v5; 43 and 50 days refuse and change nothing; contacts that never spoke v5 are unchanged
