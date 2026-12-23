@@ -90,6 +90,22 @@ In v4 every field of the inner envelope is authenticated by the ratchet, so even
 
 Message bodies are JSON with an authenticated timestamp: `{t: "msg", id, txt, ts}`, `{t: "reset", id, ts, why?}`, `{t: "hello", k, ts}` or a call message (below). A reset is sent after a profile moves to a new device (ratchet state never travels) and, with `why: "upgrade"`, once after updating from Hush Relay 0.5 (whose ratchet keys can't be exported into the new encrypted storage).
 
+## Hand-over (envelopes carried as QR codes, a file or text)
+
+A message that couldn't be sent can be carried by hand. The envelope is the one a relay would store, with two differences: it is padded in steps of 768 bytes without a random tail, and it has its own ephemeral key. The app keeps the inner object (the ratchet's output) of an unsent message and seals a new outer layer for each route, so:
+
+- the relay's copy and a carried copy of one message can't be matched to each other;
+- they are the same ratchet message, so whichever arrives second is refused as a replay. If the session has since been replaced (a reset, or the contact now speaks v5) the message is encrypted again, and the receiver recognizes its `id` (the last 300 ids received by hand are kept per contact).
+
+```
+code   = "LW1M:" base32( bundleId (4) | index (1) | count (1) | piece (up to 440) | crc16 (2) )
+bundle = { length (4) | envelope }*    split into pieces
+```
+
+Base32 is `A-Z2-7` without padding (QR alphanumeric mode), CRC-16/CCITT-FALSE only detects misread codes. Codes can arrive in any order and any number of times. Invites, addresses and message texts never appear outside the envelope.
+
+`{t: "got", ids, ts}` confirms up to 40 messages received by hand. It goes over the relay when there is a connection, otherwise with the next codes handed back. It only changes how messages the user handed over are shown. Apps before this version ignore it. Call messages are ignored when they arrive by hand.
+
 ## Relay API (all POST, at `/relay.php`; the Go relay also answers at `/relay`)
 
 | Action | Request | Result |

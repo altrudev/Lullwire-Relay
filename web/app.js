@@ -325,10 +325,10 @@ async function ratchetDecrypt(st0, h, c, ad) {
 }
 
 // ---------- envelope ----------
-async function sealOuter(obj, toPub) {
+async function sealOuter(obj, toPub, padding = pad) {
   const eph = await genKP(), ephRaw = b64d(eph.pub);
   const key = await hkdf(await dh(eph.priv, toPub), new Uint8Array(32), 'outer', 32);
-  return concat(ephRaw, await aesEnc(key, pad(JSON.stringify(obj)), ephRaw));
+  return concat(ephRaw, await aesEnc(key, padding(JSON.stringify(obj)), ephRaw));
 }
 // The outer layer is sealed to one of our prekeys (newest first) or, for senders
 // without a fresh prekey of ours, to the identity key. We try each in turn.
@@ -354,7 +354,13 @@ function innerAd(v, from, to, inner) {
 
 // c = contact object { pub, sessions:{}, active, card?, v4? }. Mutates c; caller persists c.
 // Returns the sealed envelope (to the contact's fresh prekey if we have one, else their identity key).
-async function encryptFor(me, c, msg) {
+const encryptFor = async (me, c, msg) => sealFor(c, await encryptInner(me, c, msg));
+const sealFor = (c, inner, padding) => sealOuter(inner, usablePrekey(c, Date.now()) || c.pub, padding);
+// The ratchet's output, before the outer layer. A message that couldn't be sent keeps this,
+// so sending it again (by relay or by hand) is the same ratchet message: whichever copy
+// arrives second is refused as a replay. Each copy gets its own outer layer, so a code
+// someone carried and an envelope on a relay can't be matched to each other.
+async function encryptInner(me, c, msg) {
   const now = Date.now();
   let st = c.active && c.sessions[c.active];
   let spk = usablePrekey(c, now), kpk = usableKem(c, now);
@@ -383,8 +389,11 @@ async function encryptFor(me, c, msg) {
   const { h, c: ct } = await ratchetEncrypt(st, enc.encode(JSON.stringify(msg)), innerAd(v, me.pub, c.pub, inner));
   inner.h = h; inner.c = b64e(ct);
   st.ts = now;
-  return sealOuter(inner, usablePrekey(c, now) || c.pub);
+  return inner;
 }
+// Whether a kept inner envelope can still be sent as it is: its session exists, and it isn't
+// weaker than what the contact speaks now.
+const innerUsable = (c, inner) => !!(inner && c.sessions[inner.s] && (!c.pqSeen || inner.v === 5));
 async function decryptFrom(me, c, inner) {
   const h = inner.h;
   if (!h || typeof h.dh !== 'string' || !Number.isInteger(h.n) || !Number.isInteger(h.pn) || h.n < 0 || h.pn < 0 ||
@@ -429,6 +438,85 @@ async function decryptFrom(me, c, inner) {
   const ids = Object.keys(c.sessions).sort((a, b) => c.sessions[b].ts - c.sessions[a].ts);
   for (const id of ids.slice(4)) if (id !== c.active) delete c.sessions[id];
   return msg;
+}
+
+// ---------- hand-over: sealed envelopes carried as QR codes, a file or text ----------
+// The envelopes are the ones a relay would store (same encryption, same replay protection);
+// only the padding differs: steps of 768 bytes, so a message of up to about 200 letters needs just two QR codes.
+//   code   = "LW1M:" base32( bundleId(4) | index(1) | count(1) | piece | crc16 )
+//   bundle = { length(4) | envelope }*   cut into pieces
+// Base32 (capitals and digits) survives chats and email, and QR codes store it compactly.
+// 440 bytes per code: denser ones often can't be read from a hand-held phone's picture.
+const HAND_PIECE = 440, HAND_MAX = 255, HAND_RE = /LW1M:/;
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function padHand(str) {
+  const b = enc.encode(str), out = new Uint8Array(Math.max(1, Math.ceil(b.length / 768)) * 768).fill(0x20);
+  out.set(b); return out;
+}
+function b32e(b) {
+  let o = '', v = 0, n = 0;
+  for (const x of b) { v = (v << 8) | x; n += 8; while (n >= 5) { o += B32[(v >>> (n - 5)) & 31]; n -= 5; } v &= (1 << n) - 1; }
+  return n ? o + B32[(v << (5 - n)) & 31] : o;
+}
+function b32d(s) {
+  const o = []; let v = 0, n = 0;
+  for (const ch of s) {
+    const i = B32.indexOf(ch); if (i < 0) return null;
+    v = (v << 5) | i; n += 5; if (n >= 8) { o.push((v >>> (n - 8)) & 255); n -= 8; } v &= (1 << n) - 1;
+  }
+  return v ? null : Uint8Array.from(o);
+}
+function crc16(b) { // CCITT-FALSE: only to notice a misread or cut-off code; the envelope authenticates itself
+  let c = 0xFFFF;
+  for (const x of b) { c ^= x << 8; for (let k = 0; k < 8; k++) c = c & 0x8000 ? ((c << 1) ^ 0x1021) & 0xFFFF : (c << 1) & 0xFFFF; }
+  return Uint8Array.of(c >> 8, c & 255);
+}
+const u32b = n => Uint8Array.of(n >>> 24, n >>> 16, n >>> 8, n);
+function handCodes(envelopes) {
+  const all = concat(...envelopes.flatMap(e => [u32b(e.length), e])), n = Math.ceil(all.length / HAND_PIECE), id = rand(4), out = [];
+  if (!n || n > HAND_MAX) throw new Error('Too much to hand over at once');
+  for (let i = 0; i < n; i++) {
+    const b = concat(id, Uint8Array.of(i, n), all.subarray(i * HAND_PIECE, (i + 1) * HAND_PIECE));
+    out.push('LW1M:' + b32e(concat(b, crc16(b))));
+  }
+  return out;
+}
+// Collects codes in any order, from any mix of scans, files and pasted text.
+class HandReader {
+  constructor() { this.bundles = new Map(); this.finished = new Set(); }
+  // Returns { envelopes, damaged, have, of }: have/of describe an unfinished bundle (of = 0: none).
+  add(text) {
+    const out = { envelopes: [], damaged: 0, have: 0, of: 0 };
+    for (const part of String(text).slice(0, 4e6).split(/(?=LW1M:)/).slice(0, 5000)) {
+      if (!part.startsWith('LW1M:')) continue;
+      const b = HandReader.decode(part.slice(5)); if (!b) { out.damaged++; continue; }
+      const id = hex(b.subarray(0, 4)), i = b[4], n = b[5], piece = b.slice(6);
+      if (!n || i >= n || !piece.length || piece.length > HAND_PIECE || (i < n - 1 && piece.length !== HAND_PIECE)) { out.damaged++; continue; }
+      if (this.finished.has(id)) continue;
+      let g = this.bundles.get(id);
+      if (!g) { if (this.bundles.size >= 8) this.bundles.delete(this.bundles.keys().next().value); g = { n, got: new Map() }; this.bundles.set(id, g); }
+      if (g.n !== n) { out.damaged++; continue; }
+      g.got.set(i, piece); out.have = g.got.size; out.of = n;
+      if (g.got.size < n) continue;
+      this.bundles.delete(id); this.finished.add(id); out.have = out.of = 0;
+      const all = concat(...Array.from({ length: n }, (_, k) => g.got.get(k))), dv = new DataView(all.buffer);
+      for (let p = 0; p < all.length;) {
+        const len = p + 4 <= all.length ? dv.getUint32(p) : 0;
+        if (!len || p + 4 + len > all.length) { out.damaged++; break; }
+        out.envelopes.push(all.slice(p + 4, p + 4 + len)); p += 4 + len;
+      }
+    }
+    return out;
+  }
+  // Line breaks and quote marks inside a code (email adds them) are fine, and so is text after it.
+  static decode(s) {
+    const words = (/^[A-Z2-7\s>]*/.exec(s)[0]).split(/[\s>]+/).filter(Boolean);
+    for (let n = words.length, tries = 0; n > 0 && tries < 40; n--, tries++) {
+      const b = b32d(words.slice(0, n).join('')); if (!b || b.length < 9) continue;
+      const d = b.subarray(0, -2), c = crc16(d); if (c[0] === b[b.length - 2] && c[1] === b[b.length - 1]) return d;
+    }
+    return null;
+  }
 }
 
 // ---------- account bundles (identity + contact list; never ratchet state, prekeys or cards) ----------
@@ -651,6 +739,7 @@ async function postMail(relay, box, body) {
 
 if (typeof module !== 'undefined') module.exports = {
   encodeInvite, decodeInvite, checkKem, usableKem, MLKEM, cutText,
+  encryptInner, sealFor, innerUsable, padHand, handCodes, HandReader, HAND_PIECE,
   newIdentity, keysFromJwk, encryptFor, decryptFrom, sealOuter, openOuter, genKP, safetyNumber, contactId, pad,
   rotatePrekeys, makeCard, checkCard, takeCard, usablePrekey, SPK_ROTATE, SPK_USE, SPK_KEEP, PQ_START_LIMIT, NEEDS_FRESH_CARD,
   BACKUP_CONTACTS, backupData, restoreData, exportBackup, importBackup, openBackup, genWords, normWords, recoveryKeys, sealRecovery, openRecovery,
@@ -873,7 +962,7 @@ if (typeof document !== 'undefined') (() => {
   }
 
   // ----- views -----
-  const views = ['vLock', 'vSetup', 'vList', 'vInvite', 'vAdd', 'vScan', 'vChat', 'vSafety', 'vPair', 'vLink', 'vSettings', 'vOwner', 'vKey'];
+  const views = ['vLock', 'vSetup', 'vList', 'vInvite', 'vAdd', 'vScan', 'vChat', 'vSafety', 'vPair', 'vLink', 'vSettings', 'vOwner', 'vKey', 'vHand'];
   function show(v, title, sub) {
     for (const x of views) $('#' + x).hidden = x !== v;
     $('#title').textContent = title || 'Lullwire Relay';
@@ -885,6 +974,7 @@ if (typeof document !== 'undefined') (() => {
     $('#voiceBtn').hidden = $('#videoBtn').hidden = !callable;
     if (v !== 'vChat' && v !== 'vSafety') current = null;
     if (v !== 'vScan') stopScanner();
+    if (v !== 'vHand') stopHand();
   }
   function goHome() { show('vList'); renderList(); }
 
@@ -893,9 +983,9 @@ if (typeof document !== 'undefined') (() => {
   const loadScript = src => scripts[src] || (scripts[src] = new Promise((res, rej) => {
     const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.append(s);
   }));
-  async function renderQR(img, text) {
+  async function renderQR(img, text, mode) {
     await loadScript('vendor/qrcode.js');
-    const q = qrcode(0, 'L'); q.addData(text); q.make();
+    const q = qrcode(0, 'L'); q.addData(text, mode); q.make();
     img.src = q.createDataURL(5, 3);
   }
   let detector;
@@ -909,18 +999,29 @@ if (typeof document !== 'undefined') (() => {
     const s = Math.min(1, 1000 / Math.max(w, h)), cw = Math.round(w * s), ch = Math.round(h * s);
     const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
     const ctx = cv.getContext('2d', { willReadFrequently: true }); ctx.drawImage(src, 0, 0, cw, ch);
-    const r = self.jsQR(ctx.getImageData(0, 0, cw, ch).data, cw, ch);
+    const img = ctx.getImageData(0, 0, cw, ch);
+    const r = self.jsQR(img.data, cw, ch) || self.jsQR(smooth(img.data, cw, ch), cw, ch, { inversionAttempts: 'dontInvert' });
     return r ? r.data : null;
+  }
+  // Camera grain confuses jsQR on dense codes: average each pixel with its neighbours.
+  function smooth(d, w, h) {
+    const g = new Uint8Array(w * h), out = new Uint8ClampedArray(d.length).fill(255);
+    for (let k = 0; k < g.length; k++) g[k] = (d[4 * k] * 77 + d[4 * k + 1] * 151 + d[4 * k + 2] * 28) >> 8;
+    for (let y = 1; y < h - 1; y++) for (let x = 1, k = y * w + 1; x < w - 1; x++, k++) {
+      const v = (g[k - w - 1] + g[k - w] + g[k - w + 1] + g[k - 1] + g[k] + g[k + 1] + g[k + w - 1] + g[k + w] + g[k + w + 1]) / 9;
+      out[4 * k] = out[4 * k + 1] = out[4 * k + 2] = v;
+    }
+    return out;
   }
   let camera = null;
   async function openScanner() {
-    show('vScan', 'Scan a code');
-    $('#scanNote').textContent = 'Point the camera at an invite or a move code, or choose a picture of one.';
+    show('vScan', 'Scan a code'); handIn = new HandReader();
+    $('#scanNote').textContent = 'Point the camera at an invite, a message or a move code, or choose a picture or file.';
     const v = $('#scanVideo');
     try {
       camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
       v.srcObject = camera; v.hidden = false; await v.play(); scanTick();
-    } catch { v.hidden = true; $('#scanNote').textContent = 'Camera not available. Choose a picture of the code instead.'; }
+    } catch { v.hidden = true; if (!handIn.bundles.size) $('#scanNote').textContent = 'Camera not available. Choose a picture or file of the code instead.'; }
   }
   function stopScanner() { if (camera) { camera.getTracks().forEach(t => t.stop()); camera = null; } }
   async function scanTick() {
@@ -928,12 +1029,15 @@ if (typeof document !== 'undefined') (() => {
     const v = $('#scanVideo');
     if (v.videoWidth) {
       const t = await decodeQR(v, v.videoWidth, v.videoHeight);
-      if (t && camera) { stopScanner(); return handleCode(t); }
+      // Handed-over messages can take several codes: keep looking until all are in.
+      if (t && camera && HAND_RE.test(t)) { if (await takeHand(t)) return; }
+      else if (t && camera) { stopScanner(); return handleCode(t); }
     }
-    setTimeout(scanTick, 300);
+    setTimeout(scanTick, 150);
   }
   async function handleCode(text) {
     try {
+      if (HAND_RE.test(text)) return void await takeHand(text);
       if (/#link=/.test(text)) return await showLinkRequest(text);
       if (/#i=/.test(text)) { const c = await addFromInvite(text); return openChat(c.id); }
       throw new Error('That is not a Lullwire Relay code');
@@ -1092,12 +1196,12 @@ if (typeof document !== 'undefined') (() => {
     }
     for (const m of list) {
       const li = document.createElement('li');
-      li.className = 'm ' + m.dir + (m.state === 'failed' ? ' failed' : '') + (m.file ? ' has-file' : '');
+      li.className = 'm ' + m.dir + (m.state === 'failed' && !m.hand ? ' failed' : '') + (m.file ? ' has-file' : '');
       if (m.file) li.append(fileView(m)); else li.textContent = m.txt;
       if (m.dir !== 'sys') {
         const s = document.createElement('small');
         s.textContent = fmtTime(m.ts) + (m.rcv ? ' · arrived ' + fmtTime(m.rcv) : '') +
-          (m.dir === 'out' && !m.file ? ' · ' + (m.state === 'failed' ? 'not sent, tap to retry' : m.state) : '');
+          (m.dir === 'out' && !m.file ? ' · ' + (m.hand === 'got' ? 'delivered by hand' : m.state !== 'failed' ? m.state : m.hand ? 'handed over, not confirmed yet. Tap to send' : 'not sent, tap to retry') : '');
         li.append(s);
       }
       if (m.state === 'failed') li.onclick = () => (m.file ? deliverFile : deliver)(contacts.get(m.contact), m);
@@ -1106,6 +1210,7 @@ if (typeof document !== 'undefined') (() => {
     if (keepPos) { ol.scrollTop = ol.scrollHeight - prevH; keepPos = false; }
     else if (atBottom || seq === 1 || ol.dataset.for !== id) ol.scrollTop = ol.scrollHeight;
     ol.dataset.for = id;
+    renderHandBar(contacts.get(id), list);
   }
   let keepPos = false;
   async function note(c, txt) {
@@ -1117,10 +1222,21 @@ if (typeof document !== 'undefined') (() => {
     const blob = await lock(c.id, async () => { const b = await encryptFor(me, c, msg); await saveContact(c); return b; });
     return putMail(c, blob);
   }
+  // The message as the ratchet encrypted it, made once and kept until it's delivered. Call under the contact's lock.
+  async function innerFor(c, m) {
+    if (!innerUsable(c, m.inner)) {
+      m.inner = await encryptInner(me, c, { t: 'msg', id: m.mid, txt: m.txt, ts: m.ts });
+      await saveContact(c); await putMessage(m);
+    }
+    return m.inner;
+  }
   async function deliver(c, m) {
     m.state = 'sending'; await putMessage(m); renderMsgs();
-    try { m.state = (await post(c, { t: 'msg', id: m.mid, txt: m.txt, ts: m.ts })) ? 'sent' : 'failed'; }
-    catch (e) {
+    try {
+      const env = await lock(c.id, async () => sealFor(c, await innerFor(c, m)));
+      m.state = (await putMail(c, env)) ? 'sent' : 'failed';
+      if (m.state === 'sent') delete m.inner;
+    } catch (e) {
       console.warn(e); m.state = 'failed';
       if (e && e.code === NEEDS_FRESH_CARD) await note(c, 'Not sent: it has been a long time since ' + c.name + ' last wrote, and Lullwire won\'t fall back to weaker encryption. Ask them to send you a message (or share your invite link again), then try again.');
     }
@@ -1133,6 +1249,109 @@ if (typeof document !== 'undefined') (() => {
     m.id = await putMessage(m);
     await edit(c.id, x => { x.ts = m.ts; x.last = 'You: ' + text.slice(0, 80); });
     await deliver(c, m);
+  }
+
+  // ----- hand-over: messages carried as QR codes, a file or text -----
+  // For when there is no connection. The other person reads them with Scan (or by pasting
+  // or opening the file) and they land in the normal chat. Their app confirms them: over
+  // the relay when it's online, otherwise with the next codes it hands back.
+  const HAND_BATCH = 20, OWE_MAX = 40;
+  let handIn = new HandReader(), handOut = null;
+  const unsent = list => list.filter(m => m.dir === 'out' && !m.file && m.state === 'failed');
+  function renderHandBar(c, list) {
+    const n = unsent(list).length, owe = c && !c.request && !net.ok && (c.owe || []).length, b = $('#handBar');
+    b.hidden = !n && !owe;
+    if (!b.hidden) $('#handBarText').textContent = n
+      ? (n === 1 ? '1 message not delivered.' : n + ' messages not delivered.') + ' Hand over by QR code or file'
+      : 'Confirm to ' + c.name + ' that you have their messages';
+  }
+  function stopHand() { if (handOut) clearInterval(handOut.timer); handOut = null; }
+  async function openHand(id) {
+    const c = contacts.get(id); if (!c) return;
+    let envs, more = 0;
+    try {
+      const list = unsent((await messagesFor(id, 1000)).list);
+      if (list.length > HAND_BATCH) list.sort((a, b) => !!a.hand - !!b.hand); // new ones first
+      more = Math.max(0, list.length - HAND_BATCH);
+      envs = await lock(id, async () => {
+        const out = [];
+        for (const m of list.slice(0, HAND_BATCH)) out.push(await sealFor(c, await innerFor(c, m), padHand));
+        if (!c.request && (c.owe || []).length) {
+          const key = c.owe.join();
+          if (!c.oweSeal || c.oweSeal.key !== key || !innerUsable(c, c.oweSeal.inner)) c.oweSeal = { key, shown: 0, inner: await encryptInner(me, c, { t: 'got', ids: c.owe, ts: Date.now() }) };
+          out.push(await sealFor(c, c.oweSeal.inner, padHand));
+          // Nobody confirms a confirmation, so stop repeating it after a few times.
+          if (++c.oweSeal.shown >= 3) { c.owe = []; c.oweSeal = null; }
+          await saveContact(c);
+        }
+        for (const m of list.slice(0, HAND_BATCH)) if (!m.hand) { m.hand = 'shown'; await putMessage(m); }
+        return out;
+      });
+    } catch (e) {
+      console.warn(e);
+      return alert(e && e.code === NEEDS_FRESH_CARD ? 'It has been a long time since ' + c.name + ' last wrote, and Lullwire won\'t fall back to weaker encryption. Ask them to hand you a message first.' : 'Could not prepare the messages: ' + (e.message || e));
+    }
+    if (!envs.length) return;
+    show('vHand', 'Hand over', 'To ' + c.name);
+    const codes = handCodes(envs); handOut = { id, codes, i: 0, timer: 0 };
+    $('#handNote').textContent = 'Only ' + c.name + ' can read this, so anyone may carry it.' + (more ? ' ' + more + ' more will follow once these are confirmed.' : '');
+    $('#handNav').hidden = codes.length < 2;
+    $('#handShare').hidden = !AND && !navigator.share;
+    await handShow(0);
+    if (codes.length > 1 && handOut) handOut.timer = setInterval(() => handOut && handShow(handOut.i + 1), 1200);
+  }
+  async function handShow(i) {
+    const h = handOut; if (!h) return;
+    h.i = (i + h.codes.length) % h.codes.length;
+    await renderQR($('#handQR'), h.codes[h.i], 'Alphanumeric');
+    $('#handQR').alt = 'Code ' + (h.i + 1) + ' of ' + h.codes.length;
+    $('#handPos').textContent = h.codes.length > 1 ? 'Code ' + (h.i + 1) + ' of ' + h.codes.length + '. Keep the camera on them; they change by themselves.' : '';
+  }
+  const handStep = d => { if (!handOut) return; clearInterval(handOut.timer); handShow(handOut.i + d); };
+  const handText = () => handOut ? handOut.codes.join('\n') + '\n' : '';
+  $('#handBar').onclick = () => openHand(current);
+  $('#handPrev').onclick = () => handStep(-1);
+  $('#handNext').onclick = () => handStep(1);
+  $('#handCopy').onclick = async () => { try { await copyText(handText()); toast('Copied'); } catch { alert('Could not copy. Save the file instead.'); } };
+  $('#handShare').onclick = () => { if (AND) AND.share(handText()); else navigator.share({ text: handText() }).catch(() => {}); };
+  $('#handSave').onclick = () => {
+    const b = enc.encode(handText()), name = 'lullwire-codes.txt';
+    if (has('saveBytes')) return AND.saveBytes(name, 'text/plain', b64e(b));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([b], { type: 'text/plain' }));
+    a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  };
+  $('#handDone').onclick = () => { const id = handOut && handOut.id; if (id) openChat(id); else goHome(); };
+  // Takes one or more codes. Returns true once there is nothing left to wait for.
+  let handBusy = Promise.resolve();
+  const takeHand = text => { const p = handBusy.then(() => takeHand1(text)); handBusy = p.catch(() => {}); return p; };
+  async function takeHand1(text) {
+    const r = handIn.add(text);
+    if (!r.envelopes.length) {
+      const msg = r.of ? 'Code ' + r.have + ' of ' + r.of + ' read. Keep going.' : r.damaged ? 'That code is incomplete or damaged. Try again.' : '';
+      if ($('#vScan').hidden) { if (msg) alert(r.of ? 'Only ' + r.have + ' of ' + r.of + ' codes are here. The rest are needed too.' : msg); } else if (msg) $('#scanNote').textContent = msg;
+      return false;
+    }
+    stopScanner();
+    let msgs = 0, got = 0, from = null, storage = false;
+    for (const e of r.envelopes) {
+      try { const x = await receive(e, true); if (x && x.t === 'msg' && !x.dup) { msgs++; from = x.id; } else if (x && x.t === 'got') { got++; from = from || x.id; } }
+      catch (err) { if (STORAGE_ERRORS.includes(err && err.name)) storage = true; console.warn('code not used', err); }
+    }
+    if (storage) alert('This device could not save the messages. Free some space, then scan again.');
+    else if (!msgs && !got) alert('Nothing new here. You already have these messages, or they are for someone else.');
+    if (from) await openChat(from); else goHome();
+    if (msgs) toast(msgs === 1 ? '1 message received' : msgs + ' messages received'); else if (got) toast('Your messages were delivered');
+    if (net.ok) payReceipts();
+    return true;
+  }
+  // Confirms messages that came by hand, over the relay.
+  async function payReceipts() {
+    for (const c of [...contacts.values()]) {
+      if (c.request || c.blocked || !(c.owe || []).length) continue;
+      const ids = [...c.owe];
+      try { if (await post(c, { t: 'got', ids, ts: Date.now() })) await edit(c.id, x => { x.owe = (x.owe || []).filter(i => !ids.includes(i)); x.oweSeal = null; }); }
+      catch (e) { console.warn('receipt not sent', e); }
+    }
   }
 
   // ----- files -----
@@ -1403,11 +1622,11 @@ if (typeof document !== 'undefined') (() => {
   }
 
   // ----- receive -----
-  async function receive(bytes) {
+  async function receive(bytes, byHand) {
     const inner = await openOuter(me, bytes);
     if ((inner.v !== 2 && inner.v !== 4 && inner.v !== 5) || typeof inner.f !== 'string' || inner.f === me.pub) throw new Error('unsupported message');
     const id = await contactId(inner.f);
-    let callMsg = null, changed = false;
+    let callMsg = null, changed = false, result = null;
     await lock(id, async () => {
       // Work on a copy: if storing fails, the contact's ratchet hasn't moved and the
       // envelope (left on the relay) decrypts again on the next try.
@@ -1431,7 +1650,12 @@ if (typeof document !== 'undefined') (() => {
         for (const old of reqs.slice(0, Math.max(0, reqs.length - 199))) { contacts.delete(old.id); await dropContact(old.id); }
         if ([...contacts.values()].filter(x => !x.request && !x.blocked).length >= 5000) return;
       }
-      const dup = typeof msg.id === 'string' && seen.has(id + ':' + msg.id);
+      const dup = typeof msg.id === 'string' && (seen.has(id + ':' + msg.id) || (c.byHand || []).includes(msg.id));
+      result = { id, t: msg.t, dup };
+      if (byHand && msg.t === 'msg' && isHex(msg.id, 16)) {
+        c.byHand = [...(c.byHand || []).filter(x => x !== msg.id), msg.id].slice(-300);
+        c.owe = [...(c.owe || []).filter(x => x !== msg.id), msg.id].slice(-OWE_MAX);
+      }
       if (msg.t === 'msg' && typeof msg.txt === 'string' && !dup) {
         await putMessage(Object.assign({ contact: id, dir: 'in', txt: msg.txt.slice(0, 4000), mid: msg.id }, sentTimes(msg.ts)));
         c.ts = Date.now(); c.last = msg.txt.slice(0, 80);
@@ -1454,10 +1678,16 @@ if (typeof document !== 'undefined') (() => {
         await putMessage({ contact: id, dir: 'sys', ts: Date.now(), txt: msg.why === 'upgrade'
           ? c.name + ' updated their app. Your secure session was renewed.'
           : c.name + ' signed in on a new device. Anything sent to them just before may be lost.' });
+      } else if (msg.t === 'got' && !c.request && Array.isArray(msg.ids)) {
+        // They have these messages, which we handed over.
+        const ids = new Set(msg.ids.slice(0, OWE_MAX));
+        for (const m of (await messagesFor(id, 1000)).list) if (m.dir === 'out' && m.hand && m.hand !== 'got' && ids.has(m.mid)) {
+          m.hand = 'got'; m.state = 'sent'; delete m.inner; await putMessage(m);
+        }
       } else if (msg.t === 'file' && !c.request) {
         const p = checkFilePiece(msg);
         if (p) await receivePiece(c, p);
-      } else if (/^call/.test(msg.t || '') && !dup) {
+      } else if (/^call/.test(msg.t || '') && !dup && !byHand) {
         callMsg = { c, msg };
       }
       await saveContact(c);
@@ -1469,7 +1699,7 @@ if (typeof document !== 'undefined') (() => {
       if (!c.request) scheduleSync();
     });
     if (callMsg) onCallMessage(callMsg.c, callMsg.msg);
-    return changed;
+    return changed && result;
   }
   const STORAGE_ERRORS = ['QuotaExceededError', 'UnknownError', 'AbortError', 'TransactionInactiveError', 'InvalidStateError'];
   function refreshViews() { if (current && !$('#vChat').hidden) renderMsgs(); else if (!$('#vList').hidden) renderList(); }
@@ -1516,7 +1746,7 @@ if (typeof document !== 'undefined') (() => {
   }
   setInterval(paintNet, 1000);
   function netUp() {
-    if (!net.ok) { const shown = !$('#netBar').hidden && !$('#netBar').classList.contains('ok'); net.ok = true; net.flash = shown ? Date.now() + 1500 : 0; }
+    if (!net.ok) { setTimeout(payReceipts, 1500 + randInt(4000)); const shown = !$('#netBar').hidden && !$('#netBar').classList.contains('ok'); net.ok = true; net.flash = shown ? Date.now() + 1500 : 0; }
     net.fails = 0; net.retryAt = 0; net.backoff = 2000; paintNet();
   }
   function netDown() {
@@ -2146,7 +2376,7 @@ if (typeof document !== 'undefined') (() => {
   $('#shareBtn').onclick = () => AND ? AND.share('Here\'s my private chat invite: ' + $('#inviteLink').value) : navigator.share
     ? navigator.share({ title: 'Chat with me on Lullwire Relay', text: 'Here\'s my private chat invite:', url: $('#inviteLink').value }).catch(() => {})
     : $('#copyBtn').click();
-  $('#addLinkBtn').onclick = () => { show('vAdd', 'Add a contact'); $('#addIn').value = ''; };
+  $('#addLinkBtn').onclick = () => { show('vAdd', 'Paste a code'); handIn = new HandReader(); $('#addIn').value = ''; };
   $('#addBtn').onclick = () => {
     const v = $('#addIn').value.trim(); if (!v) return;
     // A pasted move code could come from anyone ("paste this to add me"): moves only start from Scan.
@@ -2160,10 +2390,15 @@ if (typeof document !== 'undefined') (() => {
   $('#scanFile').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
+      if (!f.type.startsWith('image/')) {
+        const t = f.size < 4e6 ? await f.text() : '';
+        return HAND_RE.test(t) ? void await takeHand(t) : alert('No message codes found in that file');
+      }
       const bmp = await createImageBitmap(f);
       const t = await decodeQR(bmp, bmp.width, bmp.height);
       if (!t) return alert('No code found in that picture');
-      stopScanner(); handleCode(t);
+      if (!HAND_RE.test(t)) stopScanner();
+      handleCode(t);
     } catch { alert('Could not read that picture'); }
   };
   $('#scanCancel').onclick = goHome;

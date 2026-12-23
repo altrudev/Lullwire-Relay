@@ -58,6 +58,8 @@ echo "== compatibility with Hush Relay 0.5"
 node tests/compat.test.js
 echo "== protocol v5 (post-quantum) and compatibility with 0.8.2"
 node tests/pq.test.js
+echo "== hand-over (QR codes, files, text)"
+node tests/hand.test.js
 
 echo "== server hardening"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$RURL?a=put&box=0123456789abcdef0123456789abcdef" --data-binary @web/icon.svg)
@@ -227,6 +229,8 @@ if [ "$E2E" = 1 ]; then
     BASE="http://localhost:$((PORT+6))/index.html" python3 tests/app.py
     echo "== installing the app (browsers)"
     BASE="http://localhost:$((PORT+6))/index.html" python3 tests/install.py
+    echo "== hand-over without a connection (browsers)"
+    BASE="http://localhost:$((PORT+6))/index.html" python3 tests/hand.py
     kill $NPID 2>/dev/null || true
   fi
   if [ "$IMPL" = phpfile ]; then

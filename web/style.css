@@ -114,6 +114,10 @@ code,.code{font-family:var(--mono)}
 .send{width:44px;height:44px;border-radius:50%;border:0;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none}
 .send svg{width:20px;height:20px}
 
+#handBar{margin:0 12px 8px;text-align:left}
+#handQR{width:min(100%,420px);max-width:none;padding:0;border-radius:4px;margin:10px auto} /* dense codes: as large as the screen allows */
+#vHand .sheet{max-width:560px}
+
 /* sheets (invite, safety) */
 .sheet{text-align:center}
 .qr{display:block;margin:16px auto;width:320px;max-width:86vw;image-rendering:pixelated;background:#fff;padding:10px;border-radius:14px;border:1px solid var(--line)}
