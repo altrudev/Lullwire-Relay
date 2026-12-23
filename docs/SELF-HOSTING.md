@@ -1,6 +1,6 @@
 # Hosting a Lullwire Relay
 
-This guide explains what a relay is, why it needs a web address, and exactly how to set one up. If you only want to chat, you don't need any of it: open the invite link someone sent you.
+This guide explains what a relay is, why it needs a web address, and exactly how to set one up. If you only want to chat, you don't need any of it: open the invite link someone sent you. The [user guide](GUIDE.md) shows how to use the app.
 
 - [How it works](#how-it-works)
 - [Choose how to host](#choose-how-to-host)
@@ -75,7 +75,7 @@ The single-file relay is the app and the relay in **one file**, `lullwire-relay.
 3. **Upload** it to your website's public folder: in cPanel, **File Manager → `public_html`** (or the folder of the domain or subdomain you want to use) **→ Upload**. That's the only file you need.
 4. **Open** `https://yourdomain/lullwire-relay.php` (with your file's name) in a browser. It opens the app.
 5. **Create your profile** there: pick a display name. The relay address is filled in for you.
-6. **Invite people:** tap **Invite someone** and send the link by any messenger, email or text, or let them scan the QR code. They open it, pick a name, and you're connected. The link carries your relay's address, so they don't set anything up.
+6. **Invite people:** tap **Invite** and send the link by any messenger, email or text, or let them scan the QR code. They open it, pick a name, and you're connected. The link carries your relay's address, so they don't set anything up.
 7. **Turn on recovery words** (Settings) and write the 8 words down. They restore your profile on a new device.
 
 That's all. There's nothing to configure and no database.
@@ -187,7 +187,7 @@ As the person who runs the relay, you can see how it's used and manage it from y
 
 The dashboard shows how many people use the relay and how actively, messages and data per day, waiting mail, storage and live connections. From it you can:
 
-- **Invite people one at a time.** Your **Invite someone** link now lets one new person join, once, within 7 days; open invites are listed and can be revoked.
+- **Invite people one at a time.** Your **Invite** link now lets one new person join, once, within 7 days; open invites are listed and can be revoked.
 - **Switch the shared join code off.** Then people join only through your single-use invites, and links your members share add them as contacts without letting anyone join. Everyone already on the relay stays.
 - **Remove someone.** Their account here and their waiting mail are deleted and they're disconnected; they can't come back without a new invite from you (or the shared code, if it's still on).
 - **Restart the relay.** It restarts in place, which also starts an updated program if you replaced the file.
@@ -275,7 +275,7 @@ location / {
 | **A list of files, or the PHP code** instead of the app | PHP isn't running for that folder. Check the PHP version in cPanel and that the file ends in `.php`. |
 | **"This site can't provide a secure connection"** or no padlock | HTTPS isn't set up for that domain. Turn on AutoSSL or Let's Encrypt in your hosting panel and wait a few minutes. |
 | **No call buttons in chats** | Your own relay is the single file, which doesn't do calls. Calls need [Option B](#option-b-your-own-server-with-calls). Calls run through the caller's relay, so a contact on a Go relay can still call you. |
-| **"Offline. Retrying in N s"** bar | Your phone or computer lost its connection, or the relay can't be reached. Tap **Retry now**. If it stays, open the relay's address in a browser to check it's up. |
+| **"Offline. Retrying in N s"** bar | Your phone or computer lost its connection, or the relay can't be reached. Tap **Retry now**. Until then, messages can be [handed over](GUIDE.md#no-connection-hand-the-message-over) as QR codes, files or text. If it stays, open the relay's address in a browser to check it's up. |
 | **Scan doesn't open the camera; the app can't be installed** | Your website's own security headers reach the relay page: see [If your website has its own security headers](#if-your-website-has-its-own-security-headers). |
 | **The relay disappeared after updating my website** | Your deploy tool deleted the file: see [If you deploy your website with a sync tool](#if-you-deploy-your-website-with-a-sync-tool). Upload it again under the same name. |
 | **A file says "not sent, tap to retry"** | The relay refused it, usually because the recipient's mailbox is full (they've been offline a long time) or their relay is older than 0.7 (8 MB of waiting mail). Tap to resume once they've been online. |

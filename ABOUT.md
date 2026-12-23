@@ -23,11 +23,11 @@ Most messengers depend on one company's servers and its rules. Lullwire Relay ma
 
 The relay can see metadata: IP addresses, which mailbox receives mail, timing, approximate (padded) sizes, and that a call happened and for how long. Installed web apps only accept new code signed with the release key, but a fully compromised server can replace the service worker that enforces this; the Android app bundles a fixed copy. See [SECURITY.md](SECURITY.md).
 
-Current limits: one active device per profile, no push notifications in the browser (the Android app delivers in the background), one-to-one calls, and message history kept only on the device that received it.
+Current limits: one active device per profile, one-to-one chats and calls, hand-over without a connection for text messages only, and message history kept only on the device that received it.
 
 ## Getting started
 
-- **Use it:** open an invite link from someone who runs a relay, or install the Android app from [Releases](https://github.com/altrudev/Lullwire-Relay/releases).
+- **Use it:** follow the [user guide](docs/GUIDE.md): open an invite link from someone who runs a relay, or install the Android app from [Releases](https://github.com/altrudev/Lullwire-Relay/releases).
 - **Host it:** download the relay for your device from Releases and follow the [self-hosting guide](docs/SELF-HOSTING.md).
 - **Try it locally:** `go build -o lullwire-relay ./cmd/lullwire-relay && ./lullwire-relay`, then open http://localhost:8080 in two browsers.
 
@@ -37,7 +37,7 @@ Current limits: one active device per profile, no push notifications in the brow
 - **Creator, designer and maintainer:** Valentyn (Val) Rukhaylo, [ALTRU.dev](https://altru.dev) ("Code for Humanity")
 - **Copyright:** © 2026 Valentyn Rukhaylo (ALTRU.dev); see [NOTICE](NOTICE)
 - **Repository:** https://github.com/altrudev/Lullwire-Relay
-- **First public version:** 0.3.0 (2026-10-31) · **Current:** 0.8.2 (2026-11-14)
+- **First public version:** 0.3.0 (2026-10-31) · **Current:** see the [changelog](CHANGELOG.md)
 - **License:** GNU AGPL v3.0 or later for original code and documentation; bundled libraries keep their own licenses ([LICENSES.md](LICENSES.md)); name and logo are not licensed as trademarks ([brand guide](assets/brand/README.md))
 - **Contributions:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Security reports:** [SECURITY.md](SECURITY.md); please never post exploitable issues publicly
