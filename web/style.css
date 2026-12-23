@@ -50,7 +50,7 @@ input:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(-
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .btn.primary:hover{filter:brightness(.95)}
 .btn.danger{color:var(--danger);border-color:#f0c4bf}
-.btn.block{width:100%}
+.btn.block{display:flex;width:100%}
 .btn svg{width:18px;height:18px}
 .btn:disabled{opacity:.5;cursor:default}
 .row{display:flex;gap:10px;flex-wrap:wrap}
@@ -115,12 +115,12 @@ code,.code{font-family:var(--mono)}
 .send svg{width:20px;height:20px}
 
 #handBar{margin:0 12px 8px;text-align:left}
-#handQR{width:min(100%,420px);max-width:none;padding:0;border-radius:4px;margin:10px auto} /* dense codes: as large as the screen allows */
-#vHand .sheet{max-width:560px}
 
 /* sheets (invite, safety) */
 .sheet{text-align:center}
-.qr{display:block;margin:16px auto;width:320px;max-width:86vw;image-rendering:pixelated;background:#fff;padding:10px;border-radius:14px;border:1px solid var(--line)}
+.qr{display:block;margin:12px auto;width:100%;max-width:560px;image-rendering:pixelated;background:#fff;border-radius:4px}
+/* dense codes: as large as the screen allows */
+#vInvite .sheet,#vPair .sheet,#vHand .sheet{max-width:600px}
 .safety{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:14px 0}
 .safety span{background:var(--surface-2);border-radius:8px;padding:8px 0;font:600 15px var(--mono);letter-spacing:.04em}
 .code-big{font:650 26px var(--mono);letter-spacing:3px;margin:8px 0}
@@ -148,7 +148,7 @@ code,.code{font-family:var(--mono)}
 .call-btn.end{background:#d92d20}
 .call-btn.go{background:#12a26b}
 
-#toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#18202b;color:#fff;padding:8px 14px;border-radius:999px;font-size:13.5px;z-index:30;max-width:90vw;text-align:center;box-shadow:var(--shadow)}
+#toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#18202b;color:#fff;padding:8px 14px;border-radius:999px;font-size:13.5px;z-index:30;width:max-content;max-width:90vw;text-align:center;box-shadow:var(--shadow)}
 #toast:empty{display:none}
 @media (min-width:760px){.contact{padding:10px 24px}#msgs{padding:18px 24px}}
 
@@ -198,3 +198,4 @@ ol.steps li{margin:4px 0}
 .key-card svg{color:var(--accent);flex:none}
 .center-text{text-align:center}
 .center-text .illus{display:block;margin:12px auto 6px}
+#titleWrap.tap{cursor:pointer}

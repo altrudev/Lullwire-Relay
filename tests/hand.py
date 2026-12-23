@@ -127,6 +127,19 @@ with sync_playwright() as pw:
     say(A, 'swallowed'); A.wait_for_selector('.m.out:has-text("swallowed"):has-text("sending")'); A.context.set_offline(True); A.reload(); A.wait_for_selector('.contact'); chat(A, 'Bob')
     A.wait_for_selector('.m.out:has-text("swallowed"):has-text("not sent, tap to retry")', timeout=15000); check('a message cut off while sending can be sent again or handed over', A.is_visible('#handBar'))
 
+    # Storage fails halfway through saving a message: nothing is kept, and scanning again shows it once.
+    one = hand(A); before = len(text_of(B)); home(B)
+    B.evaluate("() => { const p = IDBObjectStore.prototype.put; window.unbreak = () => { IDBObjectStore.prototype.put = p; }; IDBObjectStore.prototype.put = function (v, k) { if (this.name === 'messages') { this.transaction.abort(); throw new DOMException('full', 'QuotaExceededError'); } return p.call(this, v, k); }; }")
+    dialogs.clear(); scan(B, one); B.wait_for_timeout(2500); told = any('could not save' in d for d in dialogs)
+    B.evaluate('() => unbreak()'); B.reload(); B.wait_for_selector('.contact'); scan(B, one); B.wait_for_selector('#vChat:not([hidden]) .m.in:has-text("swallowed")', timeout=20000)
+    check('a failed save says so and loses nothing', told and sum(x.startswith('swallowed') for x in text_of(B)) == 1)
+
+    # A verified contact has no yellow bar: their name leads to the safety code, Block and Delete.
+    chat(B, 'Alice'); B.click('#trustBar'); B.click('#verifyBtn'); B.wait_for_selector('#vChat:not([hidden])'); hidden = not B.is_visible('#trustBar')
+    B.focus('#titleWrap'); B.keyboard.press('Enter'); B.wait_for_selector('#vSafety:not([hidden])'); by_key = B.is_visible('#blockBtn'); B.click('#back'); B.click('#titleWrap'); B.wait_for_selector('#vSafety:not([hidden])')
+    check('the name at the top opens a verified contact, by touch and keyboard', hidden and by_key and B.is_visible('#deleteReqBtn'))
+    B.click('#back'); B.wait_for_selector('#vChat:not([hidden])'); home(B); B.click('#titleWrap'); check('and does nothing elsewhere', B.is_visible('#vList'))
+
     C = page(b, 'C'); create(C, 'Carol'); dialogs.clear(); scan(C, f); C.wait_for_timeout(2000)
     check('someone else cannot read them', any('someone else' in d for d in dialogs) and C.locator('.contact').count() == 0)
     check('nothing runs off a 360 px screen', all(p.evaluate('document.documentElement.scrollWidth <= innerWidth') for p in (A, B, C)))
