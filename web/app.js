@@ -419,7 +419,13 @@ async function decryptFrom(me, c, inner) {
   ns.ts = Date.now(); ns.got = true;
   c.sessions[inner.s] = ns;
   c.opened = null;
-  if (isNew) {
+  // An opening message written before the contact's last reset comes from a copy of their app
+  // that is gone (a code scanned late, or mail a relay held back). It may be read, but we
+  // must not answer on its session: nobody could open the answers.
+  const stale = isNew && msg.ts < (c.resetAt || 0);
+  if (stale) c.usedSids = [...(c.usedSids || []), inner.s].slice(-300);
+  else if (isNew) {
+    if (msg.t === 'reset') c.resetAt = Math.min(msg.ts, Date.now() + MAX_CLOCK_SKEW);
     c.usedSids = [...(c.usedSids || []), inner.s].slice(-300);
     c.opened = inner.s; // the UI acts on resets only for freshly opened sessions
     // A freshly opened session from the peer becomes the one we answer on. The single exception keeps
@@ -429,6 +435,7 @@ async function decryptFrom(me, c, inner) {
     // ...unless the new one is post-quantum and ours isn't: then the new one always wins.
     c.active = tie && c.active < inner.s && !(ns.pq && !cur.pq) ? c.active : inner.s;
   } else if (!cur) c.active = inner.s;
+  if (stale && !cur) c.active = null;
   c.lastTs = Math.max(c.lastTs || 0, Math.min(msg.ts, Date.now() + MAX_CLOCK_SKEW));
   if (inner.v >= 4) c.v4 = true;
   if (inner.v === 5) c.pqSeen = true;
@@ -483,7 +490,7 @@ function handCodes(envelopes) {
 }
 // Collects codes in any order, from any mix of scans, files and pasted text.
 class HandReader {
-  constructor() { this.bundles = new Map(); this.finished = new Set(); }
+  constructor() { this.bundles = new Map(); this.finished = new Set(); } // finished: the codes of bundles read in full
   // Returns { envelopes, damaged, have, of }: have/of describe an unfinished bundle (of = 0: none).
   add(text) {
     const out = { envelopes: [], damaged: 0, have: 0, of: 0 };
@@ -492,25 +499,32 @@ class HandReader {
       const b = HandReader.decode(part.slice(5)); if (!b) { out.damaged++; continue; }
       const id = hex(b.subarray(0, 4)), i = b[4], n = b[5], piece = b.slice(6);
       if (!n || i >= n || !piece.length || piece.length > HAND_PIECE || (i < n - 1 && piece.length !== HAND_PIECE)) { out.damaged++; continue; }
-      if (this.finished.has(id)) continue;
+      if (this.finished.has(hex(b))) continue;
       let g = this.bundles.get(id);
-      if (!g) { if (this.bundles.size >= 8) this.bundles.delete(this.bundles.keys().next().value); g = { n, got: new Map() }; this.bundles.set(id, g); }
-      if (g.n !== n) { out.damaged++; continue; }
+      // A code that contradicts the ones before it (forged, or a rare misread) starts the bundle over.
+      const had = g && g.got.get(i);
+      if (g && (g.n !== n || (had && hex(had) !== hex(piece)))) { this.bundles.delete(id); g = null; }
+      if (!g) { if (this.bundles.size >= 8) this.bundles.delete(this.bundles.keys().next().value); g = { n, got: new Map(), codes: [] }; this.bundles.set(id, g); }
+      if (!had || !g.codes.length) g.codes.push(hex(b));
       g.got.set(i, piece); out.have = g.got.size; out.of = n;
       if (g.got.size < n) continue;
-      this.bundles.delete(id); this.finished.add(id); out.have = out.of = 0;
+      this.bundles.delete(id); out.have = out.of = 0;
       const all = concat(...Array.from({ length: n }, (_, k) => g.got.get(k))), dv = new DataView(all.buffer);
-      for (let p = 0; p < all.length;) {
+      const found = []; let p = 0;
+      while (p < all.length) {
         const len = p + 4 <= all.length ? dv.getUint32(p) : 0;
-        if (!len || p + 4 + len > all.length) { out.damaged++; break; }
-        out.envelopes.push(all.slice(p + 4, p + 4 + len)); p += 4 + len;
+        if (!len || p + 4 + len > all.length) break;
+        found.push(all.slice(p + 4, p + 4 + len)); p += 4 + len;
       }
+      if (p < all.length) { out.damaged++; continue; }
+      for (const k of g.codes) this.finished.add(k);
+      out.envelopes.push(...found);
     }
     return out;
   }
   // Line breaks and quote marks inside a code (email adds them) are fine, and so is text after it.
   static decode(s) {
-    const words = (/^[A-Z2-7\s>]*/.exec(s)[0]).split(/[\s>]+/).filter(Boolean);
+    const words = (/^[A-Z2-7\s>]*/.exec(s.slice(0, 2000))[0]).split(/[\s>]+/).filter(Boolean);
     for (let n = words.length, tries = 0; n > 0 && tries < 40; n--, tries++) {
       const b = b32d(words.slice(0, n).join('')); if (!b || b.length < 9) continue;
       const d = b.subarray(0, -2), c = crc16(d); if (c[0] === b[b.length - 2] && c[1] === b[b.length - 1]) return d;
@@ -726,15 +740,17 @@ function checkFilePiece(m) {
 // answer "send" with 400 "bad action" (PHP) or "bad s" (Go), and are remembered.
 const putOnly = new Set();
 async function postMail(relay, box, body) {
+  // A network that swallows packets never answers: give up, more patiently for bigger bodies.
+  const limit = () => ({ signal: AbortSignal.timeout(20000 + body.length / 8) });
   const headers = { 'Content-Type': 'text/plain' };
   if (!putOnly.has(relay)) {
-    const r = await fetch(relay + '?a=send', { method: 'POST', headers, body: concat(enc.encode(box), body) });
+    const r = await fetch(relay + '?a=send', { method: 'POST', headers, body: concat(enc.encode(box), body), ...limit() });
     if (r.status !== 400) return r;
     const e = await r.clone().json().catch(() => ({}));
     if (e.error !== 'bad action' && e.error !== 'bad s') return r;
     putOnly.add(relay);
   }
-  return fetch(relay + '?a=put&box=' + box, { method: 'POST', headers, body });
+  return fetch(relay + '?a=put&box=' + box, { method: 'POST', headers, body, ...limit() });
 }
 
 if (typeof module !== 'undefined') module.exports = {
@@ -843,6 +859,10 @@ async function putMessage(m) {
   const rec = { c, d: await sealRecord(vk, 'messages|' + c, rest) };
   if (id !== undefined) rec.id = id;
   return tx('messages', 'readwrite', s => s.put(rec));
+}
+async function messageById(contact, id) {
+  const c = await blindOf(contact), r = await tx('messages', 'readonly', s => s.get(id));
+  return r && r.c === c ? { ...(await openRecord(vk, 'messages|' + c, r.d)), id } : null;
 }
 // The newest `limit` messages with a contact (oldest first), and whether there are more.
 async function messagesFor(contact, limit) {
@@ -1187,6 +1207,7 @@ if (typeof document !== 'undefined') (() => {
     const seq = ++renderSeq, id = current;
     const { list, more } = await messagesFor(id, shown);
     if (seq !== renderSeq || current !== id) return; // a newer render took over
+    cutOff(list);
     const ol = $('#msgs'), atBottom = ol.scrollHeight - ol.scrollTop - ol.clientHeight < 40, prevH = ol.scrollHeight;
     ol.textContent = '';
     if (more) {
@@ -1201,7 +1222,7 @@ if (typeof document !== 'undefined') (() => {
       if (m.dir !== 'sys') {
         const s = document.createElement('small');
         s.textContent = fmtTime(m.ts) + (m.rcv ? ' · arrived ' + fmtTime(m.rcv) : '') +
-          (m.dir === 'out' && !m.file ? ' · ' + (m.hand === 'got' ? 'delivered by hand' : m.state !== 'failed' ? m.state : m.hand ? 'handed over, not confirmed yet. Tap to send' : 'not sent, tap to retry') : '');
+          (m.dir === 'out' && !m.file ? ' · ' + (m.hand === 'got' ? 'delivered by hand' : m.state !== 'failed' ? m.state : m.hand ? 'shown as a code, not confirmed yet. Tap to send' : 'not sent, tap to retry') : '');
         li.append(s);
       }
       if (m.state === 'failed') li.onclick = () => (m.file ? deliverFile : deliver)(contacts.get(m.contact), m);
@@ -1230,7 +1251,16 @@ if (typeof document !== 'undefined') (() => {
     }
     return m.inner;
   }
+  // Messages this run of the app is sending right now. Any other record still marked
+  // "sending" was cut off (the app closed), so it counts as not sent.
+  const sendingNow = new Set();
+  const cutOff = list => { for (const m of list) if (m.dir === 'out' && m.state === 'sending' && !sendingNow.has(m.mid)) m.state = 'failed'; return list; };
   async function deliver(c, m) {
+    if (sendingNow.has(m.mid)) return;
+    sendingNow.add(m.mid);
+    try { await deliver1(c, m); } finally { sendingNow.delete(m.mid); renderMsgs(); }
+  }
+  async function deliver1(c, m) {
     m.state = 'sending'; await putMessage(m); renderMsgs();
     try {
       const env = await lock(c.id, async () => sealFor(c, await innerFor(c, m)));
@@ -1240,7 +1270,9 @@ if (typeof document !== 'undefined') (() => {
       console.warn(e); m.state = 'failed';
       if (e && e.code === NEEDS_FRESH_CARD) await note(c, 'Not sent: it has been a long time since ' + c.name + ' last wrote, and Lullwire won\'t fall back to weaker encryption. Ask them to send you a message (or share your invite link again), then try again.');
     }
-    await putMessage(m); renderMsgs();
+    // Their confirmation may have arrived meanwhile: don't overwrite it.
+    await lock(c.id, async () => { const now = await messageById(m.contact, m.id); if (now && now.hand !== 'got') await putMessage(m); });
+    if (m.state === 'sent') payReceipts(c.id);
   }
   async function send(text) {
     const c = contacts.get(current); if (!c || !text.trim()) return;
@@ -1255,11 +1287,14 @@ if (typeof document !== 'undefined') (() => {
   // For when there is no connection. The other person reads them with Scan (or by pasting
   // or opening the file) and they land in the normal chat. Their app confirms them: over
   // the relay when it's online, otherwise with the next codes it hands back.
-  const HAND_BATCH = 20, OWE_MAX = 40;
+  const HAND_BATCH = 20, HAND_BYTES = 60 * HAND_PIECE, OWE_MAX = 40; // at most about 60 codes at a time
+  const oweShown = c => (c.owe || []).slice(-OWE_MAX);
+  // Nobody confirms a confirmation, so stop showing the same one after three times. It is still owed, and goes out with the relay.
+  const oweNow = c => c.request || (c.oweSeal && c.oweSeal.shown >= 3 && c.oweSeal.key === oweShown(c).join()) ? [] : oweShown(c);
   let handIn = new HandReader(), handOut = null;
   const unsent = list => list.filter(m => m.dir === 'out' && !m.file && m.state === 'failed');
   function renderHandBar(c, list) {
-    const n = unsent(list).length, owe = c && !c.request && !net.ok && (c.owe || []).length, b = $('#handBar');
+    const n = unsent(list).length, owe = c && !net.ok && oweNow(c).length, b = $('#handBar');
     b.hidden = !n && !owe;
     if (!b.hidden) $('#handBarText').textContent = n
       ? (n === 1 ? '1 message not delivered.' : n + ' messages not delivered.') + ' Hand over by QR code or file'
@@ -1268,32 +1303,37 @@ if (typeof document !== 'undefined') (() => {
   function stopHand() { if (handOut) clearInterval(handOut.timer); handOut = null; }
   async function openHand(id) {
     const c = contacts.get(id); if (!c) return;
-    let envs, more = 0;
+    let codes, more = 0;
     try {
-      const list = unsent((await messagesFor(id, 1000)).list);
-      if (list.length > HAND_BATCH) list.sort((a, b) => !!a.hand - !!b.hand); // new ones first
-      more = Math.max(0, list.length - HAND_BATCH);
-      envs = await lock(id, async () => {
-        const out = [];
-        for (const m of list.slice(0, HAND_BATCH)) out.push(await sealFor(c, await innerFor(c, m), padHand));
-        if (!c.request && (c.owe || []).length) {
-          const key = c.owe.join();
-          if (!c.oweSeal || c.oweSeal.key !== key || !innerUsable(c, c.oweSeal.inner)) c.oweSeal = { key, shown: 0, inner: await encryptInner(me, c, { t: 'got', ids: c.owe, ts: Date.now() }) };
-          out.push(await sealFor(c, c.oweSeal.inner, padHand));
-          // Nobody confirms a confirmation, so stop repeating it after a few times.
-          if (++c.oweSeal.shown >= 3) { c.owe = []; c.oweSeal = null; }
+      codes = await lock(id, async () => {
+        const list = unsent(cutOff((await messagesFor(id, 1000)).list)), envs = [], took = [], ids = oweNow(c);
+        let bytes = 0;
+        if (ids.length) {
+          const key = ids.join();
+          if (!c.oweSeal || c.oweSeal.key !== key || !innerUsable(c, c.oweSeal.inner)) c.oweSeal = { key, shown: 0, inner: await encryptInner(me, c, { t: 'got', ids, ts: Date.now() }) };
+          envs.push(await sealFor(c, c.oweSeal.inner, padHand)); c.oweSeal.shown++;
           await saveContact(c);
         }
-        for (const m of list.slice(0, HAND_BATCH)) if (!m.hand) { m.hand = 'shown'; await putMessage(m); }
+        // Ones not shown before come first when they don't all fit, so nothing is stuck behind the rest.
+        for (const m of [...list.filter(x => !x.hand), ...list.filter(x => x.hand)]) {
+          const e = await sealFor(c, await innerFor(c, m), padHand);
+          if (took.length && (took.length >= HAND_BATCH || bytes + e.length > HAND_BYTES)) break;
+          bytes += e.length; took.push({ m, e });
+        }
+        took.sort((a, b) => a.m.id - b.m.id); // the order they were written in
+        more = list.length - took.length;
+        envs.push(...took.map(x => x.e));
+        const out = envs.length ? handCodes(envs) : [];
+        for (const { m } of took) if (!m.hand || m.state !== 'failed') { m.hand = 'shown'; await putMessage(m); }
         return out;
       });
     } catch (e) {
       console.warn(e);
       return alert(e && e.code === NEEDS_FRESH_CARD ? 'It has been a long time since ' + c.name + ' last wrote, and Lullwire won\'t fall back to weaker encryption. Ask them to hand you a message first.' : 'Could not prepare the messages: ' + (e.message || e));
     }
-    if (!envs.length) return;
+    if (!codes.length) return;
     show('vHand', 'Hand over', 'To ' + c.name);
-    const codes = handCodes(envs); handOut = { id, codes, i: 0, timer: 0 };
+    handOut = { id, codes, i: 0, timer: 0 };
     $('#handNote').textContent = 'Only ' + c.name + ' can read this, so anyone may carry it.' + (more ? ' ' + more + ' more will follow once these are confirmed.' : '');
     $('#handNav').hidden = codes.length < 2;
     $('#handShare').hidden = !AND && !navigator.share;
@@ -1338,19 +1378,33 @@ if (typeof document !== 'undefined') (() => {
       catch (err) { if (STORAGE_ERRORS.includes(err && err.name)) storage = true; console.warn('code not used', err); }
     }
     if (storage) alert('This device could not save the messages. Free some space, then scan again.');
-    else if (!msgs && !got) alert('Nothing new here. You already have these messages, or they are for someone else.');
+    else if (!msgs && !got) alert('Nothing new here. You already have these messages, or they are for someone else, or they were made for an older copy of your Lullwire.');
     if (from) await openChat(from); else goHome();
-    if (msgs) toast(msgs === 1 ? '1 message received' : msgs + ' messages received'); else if (got) toast('Your messages were delivered');
-    if (net.ok) payReceipts();
+    const missing = r.of ? '. More codes are missing: ' + r.have + ' of ' + r.of + ' are here' : '';
+    if (msgs) toast((msgs === 1 ? '1 message received' : msgs + ' messages received') + missing, missing ? 6000 : undefined); else if (got) toast('Your messages were delivered' + missing);
+    receiptsLater();
     return true;
   }
-  // Confirms messages that came by hand, over the relay.
-  async function payReceipts() {
-    for (const c of [...contacts.values()]) {
-      if (c.request || c.blocked || !(c.owe || []).length) continue;
-      const ids = [...c.owe];
-      try { if (await post(c, { t: 'got', ids, ts: Date.now() })) await edit(c.id, x => { x.owe = (x.owe || []).filter(i => !ids.includes(i)); x.oweSeal = null; }); }
-      catch (e) { console.warn('receipt not sent', e); }
+  // Confirms messages that came by hand, over the relay. By itself this happens only for
+  // contacts on our own relay, after a random wait: a contact's relay would otherwise learn our
+  // address and when we read, without us doing anything. Other contacts get the confirmation
+  // with the next message we send them.
+  let receiptTimer = 0;
+  function receiptsLater() {
+    if (receiptTimer) return;
+    receiptTimer = setTimeout(() => { receiptTimer = 0; if (net.ok) payReceipts(); }, 10000 + randInt(50000));
+  }
+  async function payReceipts(only) {
+    for (const id of only ? [only] : [...contacts.keys()]) {
+      try {
+        const x = await lock(id, async () => {
+          const c = contacts.get(id); // may have been deleted while we waited
+          if (!c || c.request || c.blocked || !(c.owe || []).length || (!only && c.relay !== me.relay)) return null;
+          const ids = c.owe.slice(0, OWE_MAX), env = await encryptFor(me, c, { t: 'got', ids, ts: Date.now() });
+          await saveContact(c); return { c, ids, env };
+        });
+        if (x && await putMail(x.c, x.env)) await edit(id, c => { c.owe = (c.owe || []).filter(i => !x.ids.includes(i)); c.oweSeal = null; });
+      } catch (e) { console.warn('receipt not sent', e); }
     }
   }
 
@@ -1409,6 +1463,11 @@ if (typeof document !== 'undefined') (() => {
   }
   // Sends the pieces not yet accepted by the relay; a retry picks up where it stopped.
   async function deliverFile(c, m) {
+    if (sendingNow.has(m.mid)) return;
+    sendingNow.add(m.mid);
+    try { await deliverFile1(c, m); } finally { sendingNow.delete(m.mid); renderMsgs(); }
+  }
+  async function deliverFile1(c, m) {
     const f = m.file;
     m.state = 'sending'; await putMessage(m); renderMsgs();
     try {
@@ -1650,11 +1709,12 @@ if (typeof document !== 'undefined') (() => {
         for (const old of reqs.slice(0, Math.max(0, reqs.length - 199))) { contacts.delete(old.id); await dropContact(old.id); }
         if ([...contacts.values()].filter(x => !x.request && !x.blocked).length >= 5000) return;
       }
-      const dup = typeof msg.id === 'string' && (seen.has(id + ':' + msg.id) || (c.byHand || []).includes(msg.id));
+      const dup = typeof msg.id === 'string' && (seen.has(id + ':' + msg.id) || (c.gotIds || []).includes(msg.id));
       result = { id, t: msg.t, dup };
-      if (byHand && msg.t === 'msg' && isHex(msg.id, 16)) {
-        c.byHand = [...(c.byHand || []).filter(x => x !== msg.id), msg.id].slice(-300);
-        c.owe = [...(c.owe || []).filter(x => x !== msg.id), msg.id].slice(-OWE_MAX);
+      if (msg.t === 'msg' && isHex(msg.id, 16)) {
+        // Remembered for both routes: a message encrypted again for the other one is still the same message.
+        c.gotIds = [...(c.gotIds || []).filter(x => x !== msg.id), msg.id].slice(-300);
+        if (byHand) c.owe = [...(c.owe || []).filter(x => x !== msg.id), msg.id].slice(-300);
       }
       if (msg.t === 'msg' && typeof msg.txt === 'string' && !dup) {
         await putMessage(Object.assign({ contact: id, dir: 'in', txt: msg.txt.slice(0, 4000), mid: msg.id }, sentTimes(msg.ts)));
@@ -1746,7 +1806,7 @@ if (typeof document !== 'undefined') (() => {
   }
   setInterval(paintNet, 1000);
   function netUp() {
-    if (!net.ok) { setTimeout(payReceipts, 1500 + randInt(4000)); const shown = !$('#netBar').hidden && !$('#netBar').classList.contains('ok'); net.ok = true; net.flash = shown ? Date.now() + 1500 : 0; }
+    if (!net.ok) { receiptsLater(); const shown = !$('#netBar').hidden && !$('#netBar').classList.contains('ok'); net.ok = true; net.flash = shown ? Date.now() + 1500 : 0; }
     net.fails = 0; net.retryAt = 0; net.backoff = 2000; paintNet();
   }
   function netDown() {

@@ -1,10 +1,11 @@
 # Changelog
 
 ## Unreleased: hand-over
-- **Messages without a connection:** when a message can't be sent, **Hand over** in the chat shows it as QR codes, or saves it as a file or text that anyone can carry. The other person reads it with **Scan** (or **Paste**), and it lands in the normal chat. It uses the same envelopes and encryption as the relay, so it works with your existing contacts; both need this version. Text messages only for now, not files
+- **Messages without a connection:** when a message can't be sent, **Hand over** in the chat shows it as QR codes, or saves it as a file or text that anyone can carry. The other person reads it with **Scan** (or **Paste**), and it lands in the normal chat. It uses the same envelopes and encryption as the relay, so it works with your existing contacts, as long as both have this version. Text messages only for now, not files
 - **Confirmed and never shown twice:** the receiving app confirms over the relay, or with the next codes handed back. Sending the same message again over the relay is safe
 - **Scanning:** codes with camera grain are read more reliably, for invites too, and the scanner works offline (`jsQR.js` is now kept for offline use)
-- Not independently reviewed yet
+- **Internal audit before release**, with a separate reviewer. Fixed: replies were lost after an old code was scanned once the sender had moved to a new device (this could also happen with mail a relay held back); many long messages blocked hand-over; confirmations could be lost; receipts no longer go to a contact's own relay by themselves; forged codes could keep real ones from being read; a crafted paste could freeze the app
+- **Messages stuck on "sending"** (a network that never answers, or the app closed midway) now become "not sent" and can be sent again. Also for files
 - Tests: codes damaged, repeated, out of order and wrapped by email; by hand and by relay in both orders; two browsers offline exchanging messages by picture, file and pasted text, reloading, and coming back online. The invite tampering test handles 0.9 invites again
 
 ## 0.9.1 (2026-12-01): never fall back

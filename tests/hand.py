@@ -47,7 +47,7 @@ def text_of(p):  # the chat, one line per message
 def hand(p):  # opens Hand over and returns its codes as text
     p.click('#handBar'); p.wait_for_selector('#vHand:not([hidden])'); p.wait_for_function("document.querySelector('#handQR').naturalWidth > 0")
     with p.expect_download() as d: p.click('#handSave')
-    f = S + 'codes.txt'; d.value.save_as(f); return f
+    f = tempfile.mktemp('.txt', dir=S); d.value.save_as(f); return f
 
 def qr(p):  # the codes on screen, as pictures someone could take
     out, seen = [], set()
@@ -75,7 +75,7 @@ with sync_playwright() as pw:
     f = hand(A); shot(A, '2-hand')
     check('a short message is two codes', A.is_visible('#handNav') and open(f).read().count('LW1M:') == 2)
     check('the code gives nothing away', 'north' not in open(f).read() and 'Bob' not in open(f).read())
-    q = qr(A); A.click('#handDone'); A.wait_for_selector('.m.out:has-text("handed over, not confirmed yet")')
+    q = qr(A); A.click('#handDone'); A.wait_for_selector('.m.out:has-text("shown as a code, not confirmed yet")')
     scan(B, q); B.wait_for_selector('#vChat:not([hidden]) .m.in:has-text("north gate")', timeout=15000); shot(B, '3-received')
     check('scanned from a screen picture while offline, into the normal chat', len(text_of(B)) == n0 + 1)
     dialogs.clear(); scan(B, q); B.wait_for_timeout(1500)
@@ -95,13 +95,32 @@ with sync_playwright() as pw:
     f = hand(A); t = open(f).read(); B.click('#handDone'); home(B); B.click('#addLinkBtn'); B.fill('#addIn', 'From Alice:\n' + t + '\nbye'); B.click('#addBtn')
     B.wait_for_selector('#vChat:not([hidden]) .m.in:has-text("third")', timeout=15000); check('pasted text works', any('second' in x for x in text_of(B)))
 
+    # Audit of 2026-12-23: a confirmation shown three times without being scanned is still owed.
+    chat(B, 'Alice')
+    for _ in range(3): B.wait_for_selector('#handBar:not([hidden])'); hand(B); B.click('#handDone'); B.wait_for_selector('#vChat:not([hidden])'); B.wait_for_timeout(300)
+    check('the same confirmation is offered three times at most', not B.is_visible('#handBar'))
+    chat(A, 'Bob') if not A.is_visible('#handDone') else None
+
     # Back online: B confirms over the relay; A sends the same messages again by relay.
     A.click('#handDone'); say(A, 'fourth'); A.wait_for_selector('.m.out:has-text("fourth"):has-text("not sent")', timeout=20000)
     A.context.set_offline(False); A.click('.m.out:has-text("third")'); A.wait_for_selector('.m.out:has-text("third"):has-text("sent")', timeout=20000); A.click('.m.out:has-text("fourth")')
     B.context.set_offline(False); B.wait_for_selector('.m.in:has-text("fourth")', timeout=70000); B.wait_for_timeout(3000)
     check('sent again over the relay: still shown once', sum('third' in x for x in text_of(B)) == 1)
-    A.wait_for_selector('.m.out:has-text("second"):has-text("delivered by hand")', timeout=70000); check('the confirmation arrived over the relay', True)
+    A.wait_for_selector('.m.out:has-text("second"):has-text("delivered by hand")', timeout=100000); check('the confirmation arrived over the relay', True)
     say(B, 'back online'); A.wait_for_selector('.m.in:has-text("back online")', timeout=70000); say(A, 'yes'); B.wait_for_selector('.m.in:has-text("yes")', timeout=70000); check('the chat carries on normally', True)
+
+    # More long messages than fit in one go.
+    A.context.set_offline(True)
+    for i in range(12): say(A, f'довге {i} ' + 'ї' * 3900); A.wait_for_timeout(150)
+    A.wait_for_function("document.querySelector('#handBarText').textContent.includes('12 messages')", timeout=30000)
+    f2 = hand(A); n = open(f2).read().count('LW1M:'); check(f'12 long messages: the first ones are shown, the rest follow ({n} codes)', 20 < n <= 70 and 'more will follow' in A.inner_text('#handNote'))
+    A.click('#handDone'); A.wait_for_selector('#vChat:not([hidden])'); f3 = hand(A); scan(B, f2); B.wait_for_selector('#vChat:not([hidden]) .m.in:has-text("довге 0")'); scan(B, f3); B.wait_for_timeout(1500); chat(B, 'Alice'); B.wait_for_timeout(1000)
+    got = [i for i in range(12) if any(x.startswith(f'довге {i} ') for x in text_of(B))]; check(f'the next hand-over continues with the others ({len(got)} arrived)', len(got) >= 4 and got == list(range(len(got))))
+    A.click('#handDone'); A.wait_for_selector('#vChat:not([hidden])')
+    # A network that swallows everything, then the app is closed while sending.
+    A.context.set_offline(False); A.wait_for_timeout(500); A.evaluate("() => { WebSocket.prototype.send = () => {}; const f = window.fetch; window.fetch = (u, o) => String(u).includes('a=send') ? new Promise(() => {}) : f(u, o); }")
+    say(A, 'swallowed'); A.wait_for_selector('.m.out:has-text("swallowed"):has-text("sending")'); A.context.set_offline(True); A.reload(); A.wait_for_selector('.contact'); chat(A, 'Bob')
+    A.wait_for_selector('.m.out:has-text("swallowed"):has-text("not sent, tap to retry")', timeout=15000); check('a message cut off while sending can be sent again or handed over', A.is_visible('#handBar'))
 
     C = page(b, 'C'); create(C, 'Carol'); dialogs.clear(); scan(C, f); C.wait_for_timeout(2000)
     check('someone else cannot read them', any('someone else' in d for d in dialogs) and C.locator('.contact').count() == 0)

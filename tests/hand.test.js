@@ -59,6 +59,32 @@ function scan(text) { // through a real QR code image and the app's own reader
   ok(N.innerUsable(aB, inner) && !N.innerUsable(view(B.pub), inner) && !N.innerUsable({ ...aB, pqSeen: true }, { ...inner, v: 4 }), 'a kept message is re-encrypted when its session is gone or weaker than v5');
   const uk = await N.sealFor(aB, await N.encryptInner(A, aB, msg('ї'.repeat(4000), '06')), N.padHand), uc = N.handCodes([uk]);
   ok((await read(N, B, bA, new N.HandReader().add(uc.join(' ')).envelopes[0])).txt.length === 4000, 'the longest message (4,000 Ukrainian letters) takes ' + uc.length + ' codes');
+  // From the audit of 2026-12-23.
+  {
+    const S = await N.newIdentity('Sam', R), T = await N.newIdentity('Tia', R), sT = view(T.pub), tS = view(S.pub);
+    await N.takeCard(sT, T.box, T.relay, await N.makeCard(T));
+    const late = await N.sealFor(sT, await N.encryptInner(S, sT, msg('late code', '11')), N.padHand); // opens a session, not scanned yet
+    await new Promise(r => setTimeout(r, 5));
+    const sT2 = view(T.pub); await N.takeCard(sT2, T.box, T.relay, await N.makeCard(T)); // Sam moves to a new device and resets
+    await read(N, T, tS, await N.encryptFor(S, sT2, { t: 'reset', id: '12', ts: Date.now() }));
+    ok((await read(N, T, tS, late)).txt === 'late code', 'a code from before a reset can still be read');
+    ok((await read(N, S, sT2, await N.encryptFor(T, tS, msg('reply', '13')))).txt === 'reply', '...and replies still reach the new device');
+    ok(await refused(read(N, T, tS, late)), '...once');
+  }
+  {
+    const e = [bytes(1200)], c = N.handCodes(e), d = N.HandReader.decode(c[1].slice(5)), forge = (i, n, piece) => { // a code with the same bundle id
+      const A32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', b = Uint8Array.from([...d.subarray(0, 4), i, n, ...piece]); let k = 0xFFFF;
+      for (const x of b) { k ^= x << 8; for (let j = 0; j < 8; j++) k = k & 0x8000 ? ((k << 1) ^ 0x1021) & 0xFFFF : (k << 1) & 0xFFFF; }
+      let o = '', v = 0, m = 0; for (const x of [...b, k >> 8, k & 255]) { v = (v << 8) | x; m += 8; while (m >= 5) { o += A32[(v >>> (m - 5)) & 31]; m -= 5; } v &= (1 << m) - 1; } return 'LW1M:' + o + (m ? A32[(v << (5 - m)) & 31] : '');
+    };
+    let all = true; for (const f of [forge(0, 1, bytes(50)), forge(0, 1, [0, 0, 0, 5, 1, 2, 3, 4, 5]), forge(1, 3, bytes(440)), forge(0, 9, bytes(440))]) {
+      for (const order of [[f, ...c], [c[0], f, ...c]]) { const r = new N.HandReader(); let got = []; for (const x of [...order, ...c]) got.push(...r.add(x).envelopes); if (!got.some(x => N.hex(x) === N.hex(e[0]))) all = false; }
+    }
+    ok(all, 'forged codes with the same id cannot keep the real ones from being read');
+    ok(new N.HandReader().add(forge(0, 3, bytes(20))).damaged === 1, 'a piece of the wrong length is refused');
+    ok(new N.HandReader().add(forge(0, 1, [0, 0, 1, 0, 7])).damaged === 1 && !new N.HandReader().add(forge(0, 1, [0, 0, 1, 0, 7])).envelopes.length, 'an envelope longer than its bundle is refused');
+    const t = Date.now(); new N.HandReader().add('LW1M:' + 'A '.repeat(2e6)); ok(Date.now() - t < 1000, 'a crafted 4 MB paste does not freeze the app');
+  }
   // An app from before hand-over reads the same envelopes and ignores the confirmation.
   const C = await O.newIdentity('Old', R), cA = view(A.pub), aC = view(C.pub); await N.takeCard(aC, C.box, C.relay, await O.makeCard(C));
   ok((await read(O, C, cA, await N.sealFor(aC, await N.encryptInner(A, aC, msg('to 0.8.2', '07'))))).txt === 'to 0.8.2', 'an 0.8.2 app reads a kept message sent later over the relay');
