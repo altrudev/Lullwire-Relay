@@ -61,8 +61,9 @@ with sync_playwright() as pw:
     import base64, json as _json
     def tamper(link, fn):
         head, data = link.split('#i=')
+        data, amp, kem = data.partition('&')  # since 0.9 the ML-KEM key follows the encoded part
         o = _json.loads(base64.urlsafe_b64decode(data + '=' * (-len(data) % 4))); fn(o)
-        return head + '#i=' + base64.urlsafe_b64encode(_json.dumps(o).encode()).decode().rstrip('=')
+        return head + '#i=' + base64.urlsafe_b64encode(_json.dumps(o).encode()).decode().rstrip('=') + (amp + kem if 'q' in o else '')
     T = page(b, 'T'); create(T, 'Tess')
     n0 = len(dialogs)
     for lnk in (tamper(link, lambda o: o.update(b='0' * 32)), tamper(link, lambda o: o.pop('q'))):
